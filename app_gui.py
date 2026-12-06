@@ -3992,6 +3992,11 @@ class ExtractTab(QWidget):
 
     def _on_log_toggled(self, checked: bool):
         self.log_edit.setVisible(checked)
+        # While the log can push the form into scrolling, keep the bar in place
+        # so resizing never shifts the form sideways by its width.
+        self._scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn if checked
+            else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.log_toggle_btn.setText("Hide log" if checked else "Show log")
         _fit_button_width(self.log_toggle_btn)
 

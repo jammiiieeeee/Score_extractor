@@ -507,6 +507,17 @@ class TestExtractLayout:
         # status row into a tall band.
         assert tab.status_label.height() == before
 
+    def test_log_reserves_the_scrollbar_width(self, window):
+        """Resizing with the log open must not shift the form by 8px."""
+        tab = window.extract_tab
+
+        tab.log_toggle_btn.click()
+        process_events()
+
+        assert tab._scroll.verticalScrollBarPolicy() == (
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        assert tab._scroll.verticalScrollBar().isVisible()
+
     def test_pdf_name_follows_project_until_edited(self, window):
         tab = window.extract_tab
         tab.project_edit.setText("Sonata")
