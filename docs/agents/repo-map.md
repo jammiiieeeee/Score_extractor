@@ -122,6 +122,7 @@ run_pipeline.py ──────► GuiApi (scripted)
 
 Max 10 lines, newest first. Older lines get dropped (git has the history).
 
+- 2026-12-06 — Extract tab layout stability: opening the log no longer stretches the status row into a tall band, the crop ratio spin matches the combos so Fixed ratio doesn't resize the preview, the form fits the default and minimum window without scrolling, the scrollbar width is reserved while the log is open, and the Welcome step badge uses the documented type and radius steps — `app_gui.py`, `tests/test_gui_visual.py`, `DESIGN.md`
 - 2026-11-17 — opening a project with no video (or a missing one) clears the previous video and shows the project's first saved page, so switching projects in the Library actually updates the preview — `app_gui.py`, `tests/test_library_tab.py`
 - 2026-11-17 — the projects folder moved from the Extract tab's Browse… button to Settings → Projects; the button and File → Open Project are gone, and changing the folder resets a loaded project so pages never land in the new root — `app_gui.py`, `tests/test_projects_folder.py`
 - 2026-11-17 — new **Library** tab: a browsable card catalog of saved projects (page preview, page count, date, PDF badge) with filter, sort, open, open-PDF, show-folder and delete; `ScoreInfo` gained `thumbnail`/`modified`/`pdf_path` — `app_gui.py`, `src/api/gui_api.py`, `src/infrastructure/file_service.py`, `tests/test_library_tab.py`

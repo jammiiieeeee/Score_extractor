@@ -1251,9 +1251,9 @@ class WelcomeWidget(QDialog):
         badge.setStyleSheet(f"""
             background: {BRASS};
             color: {BG};
-            border-radius: 16px;
-            font-size: 16px;
-            font-weight: 700;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
             border: none;
         """)
         hbox.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
