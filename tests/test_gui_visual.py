@@ -496,6 +496,17 @@ class TestExtractLayout:
         assert tab.log_edit.isVisible()
         assert "[Error] boom" in tab.log_edit.toPlainText()
 
+    def test_opening_the_log_keeps_the_status_row_short(self, window):
+        tab = window.extract_tab
+
+        before = tab.status_label.height()
+        tab.log_toggle_btn.click()
+        process_events()
+
+        # The log takes its 140px from the preview, not by stretching the
+        # status row into a tall band.
+        assert tab.status_label.height() == before
+
     def test_pdf_name_follows_project_until_edited(self, window):
         tab = window.extract_tab
         tab.project_edit.setText("Sonata")

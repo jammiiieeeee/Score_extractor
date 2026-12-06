@@ -2974,7 +2974,7 @@ class ExtractTab(QWidget):
         layout.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
         layout.setSpacing(SPACE_SM)
         self._scroll.setWidget(self._content)
-        outer.addWidget(self._scroll)
+        outer.addWidget(self._scroll, 1)
 
         # ── Source toggle ──
         toggle_row = QHBoxLayout()
