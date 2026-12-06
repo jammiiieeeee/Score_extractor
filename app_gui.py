@@ -3098,6 +3098,11 @@ class ExtractTab(QWidget):
         self.crop_spin.setDecimals(2)
         self.crop_spin.setValue(self._api.get_config().get("default_crop_ratio", 0.35))
         self.crop_spin.setFixedWidth(100)
+        # Same metrics as the combos beside it, so showing the ratio field
+        # never changes the row height (and resizes the preview above it).
+        self.crop_spin.setStyleSheet(
+            "QDoubleSpinBox { min-height: 21px; padding: 6px 34px 6px 12px;"
+            " font-size: 13px; }")
         self.crop_original_label = QLabel("")
         _set_widget_class(self.crop_original_label, "muted")
 

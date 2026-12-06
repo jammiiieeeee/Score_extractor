@@ -243,7 +243,7 @@ Borders are 1px solid, using `border` (#333333) at rest and `border-emphasized` 
 - **Style:** Dark background (#0d0d0d), 1px border (#333333), 6px radius. 7px vertical / 12px horizontal padding. Brass selection background with dark selection text.
 - **Focus:** Border shifts to Warm Brass (#d4a843). No glow, no shadow — a clean line shift.
 - **Placeholder:** Muted (#888888) at body weight.
-- **Spin Boxes:** 14px value text on input-bg, 28px min height, 132px field width on the Config tab. Up/down arrows are 10px Warm Brass chevrons drawn on a transparent right-edge button column (22px wide, split top/bottom); no default Fusion arrow pills.
+- **Spin Boxes:** 14px value text on input-bg, 28px min height, 132px field width on the Config tab. Up/down arrows are 10px Warm Brass chevrons drawn on a transparent right-edge button column (22px wide, split top/bottom); no default Fusion arrow pills. The Crop ratio spin shares its row with combo boxes, so it uses their 13px text and 38px height and never changes the row height when it appears.
 
 ### Tabs
 - **Style:** Underline navigation. Transparent background, muted text. 4px tab separation, 8px vertical / 20px horizontal padding. Bold (600) weight at 14px.

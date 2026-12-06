@@ -640,6 +640,20 @@ class TestCustomWidgets:
         assert tab.crop_widget.width() > 0, "Crop widget should have width"
         assert tab.crop_widget.height() > 0, "Crop widget should have height"
 
+    def test_crop_mode_switch_keeps_the_preview_size(self, window):
+        """The ratio spin must not make the crop row taller than the combos."""
+        tab = window.extract_tab
+
+        tab.crop_mode_combo.setCurrentIndex(0)
+        process_events()
+        auto_height = tab.crop_widget.height()
+
+        tab.crop_mode_combo.setCurrentIndex(1)
+        process_events()
+
+        assert tab.crop_spin.height() == tab.crop_mode_combo.height()
+        assert tab.crop_widget.height() == auto_height
+
     def test_crop_preview_drags_only_in_fixed_ratio(self, window):
         """Auto and Full frame must not let the user drag the crop line."""
         tab = window.extract_tab
