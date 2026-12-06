@@ -1251,9 +1251,9 @@ class WelcomeWidget(QDialog):
         badge.setStyleSheet(f"""
             background: {BRASS};
             color: {BG};
-            border-radius: 16px;
-            font-size: 16px;
-            font-weight: 700;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
             border: none;
         """)
         hbox.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
@@ -2997,7 +2997,7 @@ class ExtractTab(QWidget):
         layout.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
         layout.setSpacing(SPACE_SM)
         self._scroll.setWidget(self._content)
-        outer.addWidget(self._scroll)
+        outer.addWidget(self._scroll, 1)
 
         # ── Source toggle ──
         toggle_row = QHBoxLayout()
@@ -3104,7 +3104,9 @@ class ExtractTab(QWidget):
 
         # ── Crop preview ──
         self.crop_widget = CropPreviewWidget()
-        self.crop_widget.setMinimumHeight(220)
+        # Low enough that the whole form fits the default and minimum window;
+        # it still expands to fill any spare height.
+        self.crop_widget.setMinimumHeight(180)
         self.crop_widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.crop_widget.setAccessibleName("Crop preview")
         layout.addWidget(self.crop_widget)
@@ -3121,6 +3123,11 @@ class ExtractTab(QWidget):
         self.crop_spin.setDecimals(2)
         self.crop_spin.setValue(self._api.get_config().get("default_crop_ratio", 0.35))
         self.crop_spin.setFixedWidth(100)
+        # Same metrics as the combos beside it, so showing the ratio field
+        # never changes the row height (and resizes the preview above it).
+        self.crop_spin.setStyleSheet(
+            "QDoubleSpinBox { min-height: 21px; padding: 6px 34px 6px 12px;"
+            " font-size: 13px; }")
         self.crop_original_label = QLabel("")
         _set_widget_class(self.crop_original_label, "muted")
 
@@ -4008,6 +4015,11 @@ class ExtractTab(QWidget):
 
     def _on_log_toggled(self, checked: bool):
         self.log_edit.setVisible(checked)
+        # While the log can push the form into scrolling, keep the bar in place
+        # so resizing never shifts the form sideways by its width.
+        self._scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn if checked
+            else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.log_toggle_btn.setText("Hide log" if checked else "Show log")
         _fit_button_width(self.log_toggle_btn)
 

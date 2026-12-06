@@ -496,6 +496,28 @@ class TestExtractLayout:
         assert tab.log_edit.isVisible()
         assert "[Error] boom" in tab.log_edit.toPlainText()
 
+    def test_opening_the_log_keeps_the_status_row_short(self, window):
+        tab = window.extract_tab
+
+        before = tab.status_label.height()
+        tab.log_toggle_btn.click()
+        process_events()
+
+        # The log takes its 140px from the preview, not by stretching the
+        # status row into a tall band.
+        assert tab.status_label.height() == before
+
+    def test_log_reserves_the_scrollbar_width(self, window):
+        """Resizing with the log open must not shift the form by 8px."""
+        tab = window.extract_tab
+
+        tab.log_toggle_btn.click()
+        process_events()
+
+        assert tab._scroll.verticalScrollBarPolicy() == (
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        assert tab._scroll.verticalScrollBar().isVisible()
+
     def test_pdf_name_follows_project_until_edited(self, window):
         tab = window.extract_tab
         tab.project_edit.setText("Sonata")
@@ -592,8 +614,8 @@ class TestMinimumWindowSize:
                     f"Screenshot: {screenshot}"
                 )
 
-    def test_minimum_size_uses_scroll(self, window, tmp_path):
-        """The tab scrolls instead of overlapping when content does not fit."""
+    def test_minimum_size_fits_without_scrolling(self, window, tmp_path):
+        """The whole form fits the minimum window; the log is what scrolls it."""
         window.resize(window.minimumWidth(), window.minimumHeight())
         tab = window.extract_tab
         tab._busy = False
@@ -602,16 +624,22 @@ class TestMinimumWindowSize:
         tab._update_state()
         process_events()
 
-        screenshot = capture_widget(window, tmp_path, "minimum_size_scroll")
+        screenshot = capture_widget(window, tmp_path, "minimum_size")
 
-        assert tab._scroll.verticalScrollBar().maximum() > 0, (
-            "Content should scroll at the minimum window height")
+        assert not tab._scroll.verticalScrollBar().isVisible(), (
+            f"Form should fit the minimum window. Screenshot: {screenshot}")
         assert tab.crop_widget.geometry().bottom() < tab.crop_mode_combo.geometry().top(), (
             "Crop preview must not overlap the crop controls")
         assert tab.generate_btn.isVisible(), "Action bar should stay visible"
         assert tab.generate_btn.isEnabled(), "Generate PDF should be enabled"
         assert tab.generate_btn.geometry().bottom() <= tab.height(), (
             f"Action bar is clipped below the tab. Screenshot: {screenshot}")
+
+    def test_default_window_fits_without_scrolling(self, window):
+        """The app's own starting size shows the whole form."""
+        process_events()
+
+        assert not window.extract_tab._scroll.verticalScrollBar().isVisible()
 
 
 class TestCustomWidgets:
@@ -628,6 +656,20 @@ class TestCustomWidgets:
         assert tab.crop_widget.isVisible(), "Crop widget should be visible"
         assert tab.crop_widget.width() > 0, "Crop widget should have width"
         assert tab.crop_widget.height() > 0, "Crop widget should have height"
+
+    def test_crop_mode_switch_keeps_the_preview_size(self, window):
+        """The ratio spin must not make the crop row taller than the combos."""
+        tab = window.extract_tab
+
+        tab.crop_mode_combo.setCurrentIndex(0)
+        process_events()
+        auto_height = tab.crop_widget.height()
+
+        tab.crop_mode_combo.setCurrentIndex(1)
+        process_events()
+
+        assert tab.crop_spin.height() == tab.crop_mode_combo.height()
+        assert tab.crop_widget.height() == auto_height
 
     def test_crop_preview_drags_only_in_fixed_ratio(self, window):
         """Auto and Full frame must not let the user drag the crop line."""
