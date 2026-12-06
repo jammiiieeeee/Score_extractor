@@ -3081,7 +3081,9 @@ class ExtractTab(QWidget):
 
         # ── Crop preview ──
         self.crop_widget = CropPreviewWidget()
-        self.crop_widget.setMinimumHeight(220)
+        # Low enough that the whole form fits the default and minimum window;
+        # it still expands to fill any spare height.
+        self.crop_widget.setMinimumHeight(180)
         self.crop_widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.crop_widget.setAccessibleName("Crop preview")
         layout.addWidget(self.crop_widget)

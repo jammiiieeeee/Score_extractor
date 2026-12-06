@@ -603,8 +603,8 @@ class TestMinimumWindowSize:
                     f"Screenshot: {screenshot}"
                 )
 
-    def test_minimum_size_uses_scroll(self, window, tmp_path):
-        """The tab scrolls instead of overlapping when content does not fit."""
+    def test_minimum_size_fits_without_scrolling(self, window, tmp_path):
+        """The whole form fits the minimum window; the log is what scrolls it."""
         window.resize(window.minimumWidth(), window.minimumHeight())
         tab = window.extract_tab
         tab._busy = False
@@ -613,16 +613,22 @@ class TestMinimumWindowSize:
         tab._update_state()
         process_events()
 
-        screenshot = capture_widget(window, tmp_path, "minimum_size_scroll")
+        screenshot = capture_widget(window, tmp_path, "minimum_size")
 
-        assert tab._scroll.verticalScrollBar().maximum() > 0, (
-            "Content should scroll at the minimum window height")
+        assert not tab._scroll.verticalScrollBar().isVisible(), (
+            f"Form should fit the minimum window. Screenshot: {screenshot}")
         assert tab.crop_widget.geometry().bottom() < tab.crop_mode_combo.geometry().top(), (
             "Crop preview must not overlap the crop controls")
         assert tab.generate_btn.isVisible(), "Action bar should stay visible"
         assert tab.generate_btn.isEnabled(), "Generate PDF should be enabled"
         assert tab.generate_btn.geometry().bottom() <= tab.height(), (
             f"Action bar is clipped below the tab. Screenshot: {screenshot}")
+
+    def test_default_window_fits_without_scrolling(self, window):
+        """The app's own starting size shows the whole form."""
+        process_events()
+
+        assert not window.extract_tab._scroll.verticalScrollBar().isVisible()
 
 
 class TestCustomWidgets:
