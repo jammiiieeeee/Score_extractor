@@ -102,6 +102,33 @@ class TestCatalog:
         assert tab._stack.currentWidget() is tab._empty_page
         assert tab._empty_title.text() == "No saved projects yet"
 
+    def test_cards_fill_the_width_in_columns(self, qapp):
+        api = FakeApi([_score(f"p{i}") for i in range(6)])
+        tab = LibraryTab(api, lambda: "output")
+        try:
+            tab.resize(1000, 700)
+            tab.show()
+            qapp.processEvents()
+            assert tab._columns > 1
+            # The last card in the first row touches the right edge: no gap.
+            last = tab._cards[min(tab._columns, len(tab._cards)) - 1]
+            assert last.geometry().right() == tab._scroll.viewport().width() - 1
+        finally:
+            tab.close()
+
+    def test_long_title_is_elided_to_fit(self, qapp):
+        name = "【楽譜】不可幸力 ／ Vaundy フルver. 中級ピアノ"
+        tab = LibraryTab(FakeApi([_score(name)]), lambda: "output")
+        try:
+            tab.show()
+            qapp.processEvents()
+            title = tab._cards[0]._title
+            assert title.text().endswith("\u2026")
+            assert (title.fontMetrics().horizontalAdvance(title.text())
+                    <= title.width())
+        finally:
+            tab.close()
+
 
 class TestCardActions:
 
