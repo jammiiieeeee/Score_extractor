@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import Qt, QSize, QTimer, QSettings, pyqtSignal, QStringListModel, QObject, QThread
+from PyQt6.QtCore import Qt, QSize, QEvent, QTimer, QSettings, pyqtSignal, QStringListModel, QObject, QThread
 from PyQt6.QtGui import (
     QAction, QColor, QFont, QIcon, QImage, QImageReader, QPixmap, QPainterPath,
     QPalette, QRegion,
@@ -397,7 +397,7 @@ QFrame.card {{
     border: 1px solid {BORDER};
     border-radius: 8px;
 }}
-QFrame.card:hover {{
+QFrame.card:hover, QFrame.card:focus {{
     border-color: {BRASS};
 }}
 QScrollBar:vertical {{
@@ -1964,7 +1964,7 @@ class ProjectCard(QFrame):
         super().__init__(parent)
         self.info = info
         _set_widget_class(self, "card")
-        self.setFixedWidth(self.CARD_WIDTH)
+        self.setMinimumWidth(self.CARD_WIDTH)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(info.score_name)
@@ -1977,13 +1977,15 @@ class ProjectCard(QFrame):
         layout.setSpacing(SPACE_XS + 2)
 
         self._thumb = QLabel("No preview")
-        self._thumb.setFixedSize(self.THUMB_WIDTH, self.THUMB_HEIGHT)
+        self._thumb.setFixedHeight(self.THUMB_HEIGHT)
         self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._thumb.setStyleSheet(
             f"background: #0d0d0d; border-radius: 6px; color: {MUTED};")
         layout.addWidget(self._thumb)
 
-        title = QLabel(self._elided(info.score_name))
+        title = QLabel()
+        self._title = title
+        title.setText(self._elided(info.score_name))
         title.setToolTip(info.score_name)
         title.setStyleSheet(f"color: {INK}; font-weight: 600;")
         layout.addWidget(title)
@@ -2008,17 +2010,26 @@ class ProjectCard(QFrame):
         return label
 
     def _elided(self, text: str) -> str:
-        self.ensurePolished()
-        width = self.THUMB_WIDTH - SPACE_XS
-        return self.fontMetrics().elidedText(
-            text, Qt.TextElideMode.ElideRight, width)
+        return self._title.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideRight,
+            max(1, self.width() - 2 * SPACE_SM))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The stylesheet font is only resolved once the card is shown.
+        self._title.setText(self._elided(self.info.score_name))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._title.setText(self._elided(self.info.score_name))
 
     @staticmethod
     def _date(timestamp: float) -> str:
         try:
-            return datetime.fromtimestamp(timestamp).strftime("%b %d, %Y")
+            dt = datetime.fromtimestamp(timestamp)
         except (OSError, OverflowError, ValueError):
             return ""
+        return f"{dt:%b} {dt.day}, {dt.year}"
 
     @staticmethod
     def thumbnail_pixmap(path: str) -> Optional[QPixmap]:
@@ -2114,6 +2125,7 @@ class LibraryTab(QWidget):
 
         self._filter_edit = QLineEdit()
         self._filter_edit.setPlaceholderText("Filter projects")
+        self._filter_edit.setAccessibleName("Filter projects")
         self._filter_edit.setClearButtonEnabled(True)
         self._filter_edit.setFixedWidth(200)
         self._filter_edit.textChanged.connect(self._rebuild)
@@ -2121,6 +2133,7 @@ class LibraryTab(QWidget):
 
         self._sort_combo = StyledComboBox()
         self._sort_combo.addItems(["Newest first", "Name", "Most pages"])
+        self._sort_combo.setAccessibleName("Sort projects")
         _fit_combo_width(self._sort_combo)
         self._sort_combo.currentIndexChanged.connect(self._rebuild)
         header.addWidget(self._sort_combo)
@@ -2143,6 +2156,9 @@ class LibraryTab(QWidget):
         self._grid.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._scroll.setWidget(self._content)
+        # The grid reflows on viewport width, which can settle after the tab
+        # itself has already been resized.
+        self._scroll.viewport().installEventFilter(self)
 
         empty = QWidget()
         empty_layout = QVBoxLayout(empty)
@@ -2152,7 +2168,7 @@ class LibraryTab(QWidget):
         self._empty_title = QLabel("No saved projects yet")
         self._empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_title.setStyleSheet(
-            f"color: {INK}; font-size: 16px; font-weight: 600;")
+            f"color: {INK}; font-size: 14px; font-weight: 600;")
         empty_layout.addWidget(self._empty_title)
         self._empty_hint = QLabel(
             "Extract a score and it will appear here.")
@@ -2195,6 +2211,7 @@ class LibraryTab(QWidget):
         return scores
 
     def _rebuild(self):
+        scroll_value = self._scroll.verticalScrollBar().value()
         for card in self._cards:
             card.hide()
             card.deleteLater()
@@ -2224,6 +2241,7 @@ class LibraryTab(QWidget):
         self._stack.setCurrentWidget(
             self._scroll if self._cards else self._empty_page)
         self._layout_cards()
+        self._scroll.verticalScrollBar().setValue(scroll_value)
 
     # ── Layout ──
 
@@ -2236,8 +2254,13 @@ class LibraryTab(QWidget):
         while self._grid.count():
             self._grid.takeAt(0)
         columns = self._columns_for_width()
+        width = max(self._scroll.viewport().width(),
+                    ProjectCard.CARD_WIDTH)
+        base, extra = divmod(width - (columns - 1) * SPACE_MD, columns)
+        widths = [base + (1 if i < extra else 0) for i in range(columns)]
         row = col = 0
         for card in self._cards:
+            card.setFixedWidth(widths[col])
             self._grid.addWidget(card, row, col)
             col += 1
             if col >= columns:
@@ -2245,10 +2268,10 @@ class LibraryTab(QWidget):
                 row += 1
         self._columns = columns
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self._columns_for_width() != self._columns:
+    def eventFilter(self, obj, event):
+        if obj is self._scroll.viewport() and event.type() == QEvent.Type.Resize:
             self._layout_cards()
+        return super().eventFilter(obj, event)
 
     def showEvent(self, event):
         super().showEvent(event)
