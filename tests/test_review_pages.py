@@ -138,6 +138,7 @@ class TestReviewTitle:
         class FakeDialog:
             def __init__(self, api, title, parent):
                 calls.append(title)
+                self.changed = False
 
             def exec(self):
                 return 0
@@ -166,7 +167,7 @@ class TestCompletionPeak:
     def test_peak_status_and_review_button(self, tab):
         for _ in range(7):
             tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
-        tab.on_pdf_completed(7)
+        tab.on_pdf_completed("", 7)
         assert tab.status_label.text() == "Score ready — 7 pages in the PDF"
         assert tab._peak_style is True
         assert tab.status_label.property("class") == "count"
@@ -178,7 +179,7 @@ class TestCompletionPeak:
     def test_peak_clears_when_status_reset(self, tab):
         for _ in range(3):
             tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
-        tab.on_pdf_completed(3)
+        tab.on_pdf_completed("", 3)
         tab._set_status("back to work")
         assert tab._peak_style is False
         assert tab.status_label.property("class") == "muted"
@@ -189,12 +190,13 @@ class TestExtractionReviewFlow:
     """Extraction ends in Review Pages; the PDF waits for the user."""
 
     @staticmethod
-    def _count_reviews(monkeypatch, tab):
+    def _count_reviews(monkeypatch, tab, changed=False):
         calls = []
 
         class FakeDialog:
             def __init__(self, api, title, parent):
                 calls.append(title)
+                self.changed = changed
 
             def exec(self):
                 return 0
@@ -211,10 +213,9 @@ class TestExtractionReviewFlow:
         tab.project_edit.setText("Project")
         tab.pdf_name_edit.setText("Printed")
 
-        started_pdf = tab.on_completed(4)
+        tab.on_completed(4)
 
         assert calls == ["Printed"]
-        assert started_pdf is False
         tab._api.generate_pdf.assert_not_called()
         assert tab._busy is False
 
@@ -235,14 +236,92 @@ class TestExtractionReviewFlow:
     def test_closing_review_returns_with_flags_saved(self, tab, monkeypatch):
         calls = self._count_reviews(monkeypatch, tab)
         tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Project")
         tab._busy = True
+        tab._generate_pdf = MagicMock()
 
         tab.on_completed(1)
 
         assert calls
+        tab._generate_pdf.assert_called_once_with(auto=True)
         assert tab._busy is False
         assert tab._has_existing_score is True
         tab._api.clear_pages()
+
+    def test_review_change_rebuilds_an_existing_pdf(
+            self, tab, monkeypatch, tmp_path):
+        self._count_reviews(monkeypatch, tab, changed=True)
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Project")
+        pdf = tmp_path / "Project.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(pdf)
+        tab._generate_pdf = MagicMock()
+
+        tab._on_review_pages()
+
+        tab._generate_pdf.assert_called_once_with(auto=True)
+
+    def test_review_without_changes_keeps_the_pdf(
+            self, tab, monkeypatch, tmp_path):
+        self._count_reviews(monkeypatch, tab, changed=False)
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        pdf = tmp_path / "Project.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(pdf)
+        tab._generate_pdf = MagicMock()
+
+        tab._on_review_pages()
+
+        tab._generate_pdf.assert_not_called()
+
+    def test_review_without_a_pdf_builds_one(self, tab, monkeypatch):
+        self._count_reviews(monkeypatch, tab, changed=False)
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Project")
+        tab._generate_pdf = MagicMock()
+
+        tab._on_review_pages()
+
+        tab._generate_pdf.assert_called_once_with(auto=True)
+
+    def test_review_during_send_is_queued(
+            self, tab, monkeypatch, tmp_path):
+        self._count_reviews(monkeypatch, tab, changed=True)
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Project")
+        pdf = tmp_path / "Project.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(pdf)
+        tab._sending_telegram = True
+        tab._generate_pdf = MagicMock()
+
+        tab._on_review_pages()
+
+        tab._generate_pdf.assert_not_called()
+        assert tab._pdf_rebuild_pending
+        tab._sending_telegram = False
+        tab._run_pending_pdf_rebuild()
+        tab._generate_pdf.assert_called_once_with(auto=True)
+
+
+class TestAutoRebuildMessages:
+    def test_auto_completion_says_pdf_updated(self, tab, tmp_path):
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab._pdf_auto = True
+        pdf = tmp_path / "Project.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+
+        tab.on_pdf_completed(str(pdf), 4)
+
+        assert tab.status_label.text() == "PDF updated — 4 pages"
+
+    def test_failure_says_pdf_not_updated(self, tab):
+        tab._busy = True
+
+        tab.on_error("PDF generation failed: Permission denied")
+
+        assert "PDF not updated" in tab.status_label.text()
 
 
 class TestPdfGating:
@@ -259,11 +338,12 @@ class TestPdfGating:
         self._api_with_statuses(
             tab, [PageStatus.KEEP, PageStatus.DUPLICATE])
         tab._busy = False
+        tab.project_edit.setText("Score")
 
         tab._update_state()
 
         assert tab.generate_btn.isEnabled()
-        assert tab.generate_btn.text() == "Generate PDF"
+        assert tab.generate_btn.text() == "Rebuild PDF"
 
     def test_generate_is_disabled_when_nothing_is_included(self, tab):
         self._api_with_statuses(
@@ -300,6 +380,7 @@ class TestPdfGating:
         class FakeDialog:
             def __init__(self, api, title, parent):
                 calls.append(title)
+                self.changed = True
                 for index in range(api.get_page_count()):
                     api.set_page_status(index, PageStatus.EXCLUDED)
 

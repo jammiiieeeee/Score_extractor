@@ -1703,6 +1703,7 @@ class ReviewPagesDialog(QDialog):
         self._excluded = self._excluded_pages()
         self._pixmaps: dict[int, QPixmap] = {}
         self._anchor: Optional[int] = None
+        self.changed = False
 
         self.setWindowTitle(f"Review Pages \u2014 {self._count} captured")
         self.resize(1100, 800)
@@ -1812,20 +1813,26 @@ class ReviewPagesDialog(QDialog):
         else:
             self._api.set_page_status(index, PageStatus.DUPLICATE)
             self._duplicates.add(index)
+        self.changed = True
         self._refresh_duplicates()
 
     def _mark_range(self, start: int, end: int):
+        changed = False
         for index in range(min(start, end), max(start, end) + 1):
             if index in self._excluded:
                 continue
             self._api.set_page_status(index, PageStatus.DUPLICATE)
             self._duplicates.add(index)
+            changed = True
+        if changed:
+            self.changed = True
         self._refresh_duplicates()
 
     def _on_exclude(self, index: int):
         self._api.set_page_status(index, PageStatus.EXCLUDED)
         self._duplicates.discard(index)
         self._excluded.add(index)
+        self.changed = True
         self._anchor = None
         self._build_pages()
         self._refresh_duplicates()
@@ -1833,6 +1840,7 @@ class ReviewPagesDialog(QDialog):
     def _restore_page(self, index: int):
         self._api.set_page_status(index, PageStatus.KEEP)
         self._excluded.discard(index)
+        self.changed = True
         self._build_pages()
         self._refresh_duplicates()
 
@@ -3010,8 +3018,13 @@ class ExtractTab(QWidget):
         self._video_path: Optional[str] = None
         self._video_duration = 0.0
         self._busy = False
+        self._busy_cancellable = True
         self._completed_pdf_path: Optional[str] = None
         self._sending_telegram = False
+        self._pdf_auto = False
+        self._pdf_rebuild_pending = False
+        self._photos_backup: Optional[str] = None
+        self._pre_extraction_pdf: Optional[str] = None
         self._loaded_original_ratio: Optional[float] = None
         self._preview_frame_bgr: Optional[np.ndarray] = None
         self._preview_qimage: Optional[QImage] = None
@@ -3319,8 +3332,6 @@ class ExtractTab(QWidget):
         self.generate_btn.setVisible(False)
         self.generate_btn.clicked.connect(self._generate_pdf)
         _fit_button_width(self.generate_btn)
-        # Older callers and tests use the pre-rename name.
-        self.regenerate_btn = self.generate_btn
         self.review_btn = QPushButton("Review Pages")
         _set_widget_class(self.review_btn, "secondary")
         self.review_btn.setVisible(False)
@@ -3338,7 +3349,7 @@ class ExtractTab(QWidget):
         self.telegram_btn.clicked.connect(self._send_to_telegram)
         _fit_button_width(self.telegram_btn)
         self.cancel_btn = QPushButton("Cancel")
-        _set_widget_class(self.cancel_btn, "danger")
+        _set_widget_class(self.cancel_btn, "secondary")
         self.cancel_btn.setEnabled(False)
         _fit_button_width(self.cancel_btn)
         action_row.addWidget(self.reextract_btn)
@@ -3363,6 +3374,7 @@ class ExtractTab(QWidget):
 
         # ── Connections ──
         self.project_edit.textChanged.connect(self._on_project_name_changed)
+        self.project_edit.textChanged.connect(self._update_state)
         self.pdf_name_edit.textChanged.connect(self._on_pdf_name_changed)
         self.log_toggle_btn.toggled.connect(self._on_log_toggled)
         self.project_edit.returnPressed.connect(self._on_project_entered)
@@ -3535,7 +3547,15 @@ class ExtractTab(QWidget):
     def _load_existing_score(self, score_path: str):
         self._log(f"Loading {score_path}")
         dbg(f"_load_existing_score: {score_path}")
+        # Recover a re-extract that stopped between moving the old photos
+        # aside and swapping the new ones in.
+        backup_dir = Path(score_path) / "photos.rextract-backup"
+        photos_dir = Path(score_path) / "photos"
+        if backup_dir.is_dir() and not photos_dir.is_dir():
+            backup_dir.rename(photos_dir)
         self._completed_pdf_path = None
+        self._pdf_rebuild_pending = False
+        self._pre_extraction_pdf = None
         try:
             count = self._api.load_saved_score(score_path)
             meta = self._api.get_loaded_score_metadata()
@@ -3570,7 +3590,7 @@ class ExtractTab(QWidget):
             else:
                 self._set_video_controls_enabled(False)
                 self._show_score_preview()
-                self.status_label.setText(f"Loaded {count} pages — {p.name}")
+                self._set_status(f"Loaded {count} pages — {p.name}")
                 tip = ("This saved score has no available video. "
                        "Re-extract to use a video.")
                 self.video_path_edit.setToolTip(tip)
@@ -3582,6 +3602,16 @@ class ExtractTab(QWidget):
             ratio = self._api.get_config()["default_crop_ratio"]
             self._log(f"Loaded {count} pages (crop {int(ratio * 100)}%)")
             self._refresh_completer()
+            # Adopt the PDF already sitting in the project, so Open/Send work
+            # without forcing a rebuild.
+            pdf = p / f"{p.name}.pdf"
+            if not pdf.exists():
+                pdfs = sorted(
+                    p.glob("*.pdf"), key=lambda f: f.stat().st_mtime)
+                pdf = pdfs[-1] if pdfs else None
+            if pdf is not None and pdf.exists():
+                self._completed_pdf_path = str(pdf)
+                self._set_pdf_name(pdf.stem)
             self._update_state()
             return True
         except Exception as e:
@@ -3597,13 +3627,15 @@ class ExtractTab(QWidget):
         self._reextract_mode = False
         self._loaded_original_ratio = None
         self._completed_pdf_path = None
+        self._pdf_rebuild_pending = False
+        self._pre_extraction_pdf = None
         self._project_dir = ""
         self.crop_original_label.setText("")
         self._load_crop_controls()
         self._pdf_name_edited = False
         self._set_pdf_name(self.project_edit.text().strip())
         self._set_video_controls_enabled(True)
-        self.status_label.setText("Choose a video to extract your score")
+        self._set_status("Choose a video to extract your score")
         self._update_state()
 
     # ── Source toggle ──
@@ -3660,6 +3692,7 @@ class ExtractTab(QWidget):
                 self, "Invalid URL",
                 "Enter a valid video URL that starts with http:// or https://.")
             return
+        self._busy_cancellable = True
         self._busy = True
         self.download_btn.setEnabled(False)
         self.download_btn.setText("Downloading…")
@@ -3667,7 +3700,7 @@ class ExtractTab(QWidget):
         self.quality_combo.setEnabled(False)
         self.progress_bar.setRange(0, 0)
         self.log_edit.clear()
-        self.status_label.setText("Preparing download…")
+        self._set_status("Preparing download…")
         self._update_state()
         try:
             fmt = self.quality_combo.currentData()
@@ -3697,7 +3730,7 @@ class ExtractTab(QWidget):
 
     def _ask_open_saved_score(self, title: str, score) -> str:
         box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
+        box.setIcon(QMessageBox.Icon.NoIcon)
         box.setWindowTitle("Score already saved")
         pages = "page" if score.page_count == 1 else "pages"
         box.setText(f"\u201c{title}\u201d is already saved with {score.page_count} {pages}.")
@@ -3707,7 +3740,9 @@ class ExtractTab(QWidget):
             "Open saved score", QMessageBox.ButtonRole.AcceptRole)
         new_btn = box.addButton(
             "Start new score", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
+        cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+        _set_widget_class(new_btn, "secondary")
+        _set_widget_class(cancel_btn, "secondary")
         box.setDefaultButton(open_btn)
         box.exec()
         clicked = box.clickedButton()
@@ -3719,18 +3754,13 @@ class ExtractTab(QWidget):
 
     def _ask_start_new_score(self, title: str) -> bool:
         current = self.project_edit.text().strip()
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Start a new score")
-        box.setText(f"\u201c{title}\u201d belongs to a different score than \u201c{current}\u201d.")
-        box.setInformativeText(
-            "Saved pages stay on disk. Start a new score for this video?")
-        start_btn = box.addButton(
-            "Start new score", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(start_btn)
-        box.exec()
-        return box.clickedButton() is start_btn
+        return self._confirm(
+            "Start a new score",
+            f"\u201c{title}\u201d belongs to a different score than \u201c{current}\u201d.",
+            "Saved pages stay on disk. Start a new score for this video?",
+            "Start new score",
+            "",
+        )
 
     def _restore_previous_preview(self):
         path = self.video_path_edit.text().strip()
@@ -3798,6 +3828,7 @@ class ExtractTab(QWidget):
                 self._yt_video_paths.append(p)
 
         self._busy = False
+        self._watchdog.stop()
         self.download_btn.setEnabled(True)
         self.download_btn.setText("Download")
         self.yt_url_edit.setEnabled(True)
@@ -3809,13 +3840,14 @@ class ExtractTab(QWidget):
 
     def _reset_download_ui(self):
         self._busy = False
+        self._busy_cancellable = True
+        self._watchdog.stop()
         self.download_btn.setEnabled(True)
         self.download_btn.setText("Download")
         self.yt_url_edit.setEnabled(True)
         self.quality_combo.setEnabled(True)
         self.progress_bar.setRange(0, 100)
-        self.cancel_btn.setVisible(False)
-        self.cancel_btn.setEnabled(False)
+        self._update_state()
 
     def _browse_video(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -4067,21 +4099,20 @@ class ExtractTab(QWidget):
             return
         page_count = self._api.get_page_count()
         pages = "page" if page_count == 1 else "pages"
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Re-extract score")
-        box.setText(f"Re-extract this score and replace its {page_count} saved {pages}?")
-        box.setInformativeText(
-            "The current PDF stays as it is until you generate it again.")
-        reextract_btn = box.addButton(
-            "Re-extract pages", QMessageBox.ButtonRole.AcceptRole)
-        cancel_btn = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(cancel_btn)
-        box.exec()
-        if box.clickedButton() is not reextract_btn:
+        if not self._confirm(
+            "Extract this score again?",
+            f"Replace the {page_count} saved {pages}?",
+            "Your saved pages and PDF will be replaced after you review "
+            "the new pages.",
+            "Replace pages",
+            "danger",
+        ):
             return
         self._reextract_mode = True
-        self._start_extraction()
+        try:
+            self._start_extraction()
+        finally:
+            self._reextract_mode = False
 
     # ── State management ──
 
@@ -4112,57 +4143,75 @@ class ExtractTab(QWidget):
         has_video = bool(self._video_path and os.path.exists(self._video_path))
         has_pages = self._api.get_page_count() > 0
         included = self._api.get_included_page_count() if has_pages else 0
-        can_act = not self._busy
+        has_pdf = bool(self._completed_pdf_path
+                       and os.path.exists(self._completed_pdf_path))
 
-        dbg(f"_update_state: busy={self._busy}, reextract={self._reextract_mode}, has_existing={self._has_existing_score}, has_pages={has_pages}, included={included}, has_project={has_project}, has_video={has_video}")
+        dbg(f"_update_state: busy={self._busy}, cancellable={self._busy_cancellable}, "
+            f"has_existing={self._has_existing_score}, has_pages={has_pages}, "
+            f"included={included}, has_project={has_project}, has_video={has_video}, "
+            f"has_pdf={has_pdf}, sending_tg={self._sending_telegram}")
 
-        self.cancel_btn.setVisible(self._busy)
-        self.extract_btn.setVisible(False)
-        self.generate_btn.setVisible(False)
-        self.review_btn.setVisible(False)
-        self.open_pdf_btn.setVisible(False)
-        self.telegram_btn.setVisible(False)
-        self.reextract_btn.setVisible(False)
+        for button in (self.reextract_btn, self.extract_btn, self.generate_btn,
+                       self.review_btn, self.open_pdf_btn, self.telegram_btn,
+                       self.cancel_btn):
+            button.setVisible(False)
+
+        self.extract_btn.setText("Start Extraction")
 
         if self._busy:
-            self.cancel_btn.setEnabled(True)
-        elif self._reextract_mode:
-            self.extract_btn.setVisible(True)
-            self.extract_btn.setEnabled(can_act and has_video)
-            self.extract_btn.setText("Start Extraction")
-            self._set_status(
-                f"Re-extract: will replace {self._api.get_page_count()} pages")
+            if self._busy_cancellable:
+                self.cancel_btn.setVisible(True)
+                self.cancel_btn.setEnabled(True)
         elif has_pages:
-            self.review_btn.setVisible(True)
-            self.review_btn.setEnabled(can_act)
-            self.generate_btn.setVisible(True)
-            self.generate_btn.setEnabled(can_act and included > 0)
-            self.generate_btn.setToolTip(
-                "" if included > 0 else
-                "No pages included - restore a page from Trash or mark one Keep.")
             self.reextract_btn.setVisible(True)
-            self.reextract_btn.setEnabled(can_act)
+            self.reextract_btn.setEnabled(has_video)
+            self.reextract_btn.setToolTip(
+                "" if has_video else "Choose a video to re-extract this score")
+
+            self.review_btn.setVisible(True)
+            self.review_btn.setEnabled(True)
+
+            self.generate_btn.setVisible(True)
+            self.generate_btn.setText("Rebuild PDF")
+            can_generate = (has_project and included > 0
+                            and not self._sending_telegram)
+            self.generate_btn.setEnabled(can_generate)
+            self.generate_btn.setToolTip(
+                "Wait for the Telegram send to finish."
+                if self._sending_telegram else
+                "" if can_generate else
+                "Enter a score name and include at least one page.")
+
+            self.open_pdf_btn.setVisible(has_pdf)
+            self.open_pdf_btn.setEnabled(has_pdf)
+
+            self.telegram_btn.setVisible(has_pdf)
+            self.telegram_btn.setEnabled(has_pdf and not self._sending_telegram)
+            self.telegram_btn.setToolTip(
+                "Sending…" if self._sending_telegram else "")
+
             total = self._api.get_page_count()
             if included == 0:
                 self._set_status(
                     "No pages included — restore a page from Trash or mark one "
                     "Keep to generate a PDF")
+            elif has_pdf:
+                self._set_status(
+                    "Score ready — open the PDF or send it to Telegram")
             elif self._has_existing_score:
                 self._set_status(
                     f"Loaded {total} pages — review, generate PDF, or re-extract")
             else:
                 self._set_status(
                     f"Review complete — {included} of {total} pages included. "
-                    "Generate the PDF when ready.")
+                    "Use Rebuild PDF when ready.")
         elif has_project and has_video:
             self.extract_btn.setVisible(True)
-            self.extract_btn.setEnabled(can_act)
-            self.extract_btn.setText("Start Extraction")
+            self.extract_btn.setEnabled(True)
             self._set_status("Ready \u2014 start extraction")
         else:
             self.extract_btn.setVisible(True)
             self.extract_btn.setEnabled(False)
-            self.extract_btn.setText("Start Extraction")
             if not has_video:
                 self._set_status("Choose a video to extract your score")
             elif not has_project:
@@ -4170,29 +4219,74 @@ class ExtractTab(QWidget):
             else:
                 self._set_status("Ready")
 
-        if (not self._busy and self._completed_pdf_path
-                and os.path.exists(self._completed_pdf_path)):
-            self.telegram_btn.setVisible(True)
-            self.telegram_btn.setEnabled(True)
-
         self._tick_busy_clock()
+
+    def _confirm(self, title: str, text: str, informative: str,
+                 primary_text: str, primary_class: str = "danger") -> bool:
+        """One hierarchy for confirmation dialogs: primary action vs Cancel."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.NoIcon)
+        box.setWindowTitle(title)
+        box.setText(text)
+        if informative:
+            box.setInformativeText(informative)
+        primary = box.addButton(
+            primary_text, QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(
+            "Cancel", QMessageBox.ButtonRole.RejectRole)
+        if primary_class:
+            _set_widget_class(primary, primary_class)
+        _set_widget_class(cancel, "secondary")
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is primary
 
     def _ask_replace_pages(self, project: str, count: int) -> bool:
         pages = "page" if count == 1 else "pages"
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Score already saved")
-        box.setText(f"\u201c{project}\u201d already has {count} saved {pages}.")
-        box.setInformativeText(
-            "Extracting again replaces those page images. The PDF changes only "
-            "when you generate it again.")
-        replace_btn = box.addButton(
-            "Replace pages", QMessageBox.ButtonRole.DestructiveRole)
-        cancel_btn = box.addButton(
-            "Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(cancel_btn)
-        box.exec()
-        return box.clickedButton() is replace_btn
+        return self._confirm(
+            "Score already saved",
+            f"\u201c{project}\u201d already has {count} saved {pages}.",
+            "Extracting again replaces those page images. The PDF is "
+            "rebuilt after you review the new pages.",
+            "Replace pages",
+            "danger",
+        )
+
+    def _backup_existing_photos(self, project_dir: str) -> None:
+        """Move the current photos aside so a failed run can restore them."""
+        photos = Path(project_dir) / "photos"
+        backup = Path(project_dir) / "photos.rextract-backup"
+        if backup.exists():
+            if not photos.is_dir() or not any(photos.glob("page_*_merged.png")):
+                shutil.rmtree(photos, ignore_errors=True)
+                backup.rename(photos)
+            else:
+                shutil.rmtree(backup, ignore_errors=True)
+        if not photos.is_dir():
+            self._photos_backup = None
+            return
+        photos.rename(backup)
+        self._photos_backup = str(backup)
+
+    def _finish_photos_backup(self, restore: bool) -> None:
+        backup = self._photos_backup
+        if not backup:
+            return
+        backup_path = Path(backup)
+        photos = backup_path.parent / "photos"
+        if restore:
+            shutil.rmtree(photos, ignore_errors=True)
+            if backup_path.exists():
+                backup_path.rename(photos)
+        else:
+            shutil.rmtree(backup_path, ignore_errors=True)
+        self._photos_backup = None
+
+    def _restore_previous_pdf(self) -> None:
+        previous = self._pre_extraction_pdf
+        self._pre_extraction_pdf = None
+        if previous and os.path.exists(previous):
+            self._completed_pdf_path = previous
 
     def _start_extraction(self):
         dbg("_start_extraction")
@@ -4226,10 +4320,17 @@ class ExtractTab(QWidget):
             if existing and not self._ask_replace_pages(project, len(existing)):
                 return
 
-        # Clear old pages before re-extraction
-        if photos_dir.is_dir():
-            for f in photos_dir.glob("page_*_merged.png"):
-                f.unlink(missing_ok=True)
+        # Keep the old pages aside until the new extraction succeeds. A
+        # cancel or failure must not destroy the existing score.
+        preserve_existing = os.path.isdir(project_dir)
+        if preserve_existing:
+            try:
+                self._backup_existing_photos(project_dir)
+            except OSError as e:
+                QMessageBox.warning(
+                    self, "Could not protect the saved pages",
+                    f"The existing pages could not be moved aside:\n{e}")
+                return
 
         main_win = self.window()
         if hasattr(main_win, 'config_tab'):
@@ -4245,16 +4346,17 @@ class ExtractTab(QWidget):
         end_offset = max(0.0, video_duration - end_time) if video_duration > 0 else 0.0
         no_ocr = (self._api.get_config().get("ocr_confidence_threshold", 40) == 0)
 
+        self._pre_extraction_pdf = self._completed_pdf_path
+        self._completed_pdf_path = None
+        self._busy_cancellable = True
         self._busy = True
-        self.extract_btn.setText("Extracting…")
-        self.extract_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(True)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.log_edit.clear()
         self.page_badge.setText("")
         self._set_status("Extracting…")
         self._watchdog.start(300000)  # 5 min safety timeout
+        self._update_state()
 
         try:
             self._api.start_extraction(
@@ -4265,14 +4367,17 @@ class ExtractTab(QWidget):
             output_folder=self._parent_dir,
             score_name=project,
             dedup_mode=self.dedup_combo.currentData(),
+            preserve_existing=preserve_existing,
         )
         except RuntimeError as e:
+            self._finish_photos_backup(restore=True)
+            self._restore_previous_pdf()
             QMessageBox.warning(self, "Error", str(e))
             self._reset_ui()
 
-    def _generate_pdf(self):
-        dbg("_generate_pdf")
-        if self._busy:
+    def _generate_pdf(self, auto: bool = False):
+        dbg(f"_generate_pdf: auto={auto}")
+        if self._busy or self._sending_telegram:
             return
         output_path = self.get_output_path()
         if not output_path:
@@ -4299,38 +4404,27 @@ class ExtractTab(QWidget):
         pdf_name = self.pdf_name_edit.text().strip()
         title = pdf_name if pdf_name else None
 
+        self._completed_pdf_path = None
+        self._busy_cancellable = False
         self._busy = True
-        self.extract_btn.setVisible(False)
-        self.generate_btn.setVisible(False)
-        self.generate_btn.setEnabled(False)
-        self.review_btn.setVisible(False)
-        self.review_btn.setEnabled(False)
-        self.reextract_btn.setVisible(False)
-        self.reextract_btn.setEnabled(False)
-        self.open_pdf_btn.setVisible(False)
-        self.cancel_btn.setEnabled(False)
-        self.progress_bar.setRange(0, 100)
+        self._pdf_auto = auto
+        self._pdf_rebuild_pending = False
+        # No page-by-page PDF progress exists; keep the bar moving instead.
+        self.progress_bar.setRange(0, 0)
         self.progress_bar.setValue(0)
         self.log_edit.clear()
-        self._set_status("Generating PDF…")
-
-        if hasattr(main_win, '_generating_pdf'):
-            main_win._generating_pdf = True
+        self._set_status("Rebuilding PDF…" if auto else "Generating PDF…")
+        self._update_state()
 
         try:
             self._api.generate_pdf(output_path, title=title)
         except RuntimeError as e:
-            if hasattr(main_win, '_generating_pdf'):
-                main_win._generating_pdf = False
+            self._pdf_auto = False
             QMessageBox.warning(self, "Error", str(e))
             self._reset_ui()
 
-    def _regenerate_pdf(self):
-        """Backwards-compatible alias for the renamed Generate PDF action."""
-        self._generate_pdf()
-
     def _cancel(self):
-        if self._busy:
+        if self._busy and self._busy_cancellable:
             self._watchdog.stop()
             self._api.cancel_extraction()
             self._log("Cancelling…")
@@ -4341,16 +4435,27 @@ class ExtractTab(QWidget):
         self._reset_ui()
 
     def _open_pdf(self):
-        if self._completed_pdf_path and os.path.exists(self._completed_pdf_path):
-            try:
-                os.startfile(self._completed_pdf_path)
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Could not open PDF:\n{e}")
-        self._update_state()
+        path = self._completed_pdf_path
+        if not path or not os.path.exists(path):
+            self._completed_pdf_path = None
+            self._update_state()
+            QMessageBox.warning(
+                self, "Open PDF",
+                "The PDF file is missing. Generate it again.")
+            return
+        try:
+            os.startfile(path)
+        except Exception as e:
+            QMessageBox.warning(self, "Error", f"Could not open PDF:\n{e}")
 
     def _send_to_telegram(self):
         pdf_path = self._completed_pdf_path
         if not pdf_path or not os.path.exists(pdf_path):
+            self._completed_pdf_path = None
+            self._update_state()
+            QMessageBox.warning(
+                self, "Telegram",
+                "The PDF file is missing. Generate it again.")
             return
         token = str(self._settings.value("telegram_token", "") or "").strip()
         chat_id = str(self._settings.value("telegram_chat_id", "") or "").strip()
@@ -4365,7 +4470,7 @@ class ExtractTab(QWidget):
                 main_win.tabs.setCurrentWidget(main_win.config_tab)
             return
         self._sending_telegram = True
-        self.telegram_btn.setEnabled(False)
+        self._update_state()
         self._set_status("Sending to Telegram…", peak=True)
         try:
             self._api.send_pdf_to_telegram(
@@ -4377,17 +4482,26 @@ class ExtractTab(QWidget):
         if not self._sending_telegram:
             return
         self._sending_telegram = False
-        self.telegram_btn.setEnabled(True)
+        self._update_state()
         self._set_status("Sent to Telegram", peak=True)
+        self._run_pending_pdf_rebuild()
 
     def on_telegram_failed(self, message: str):
         if not self._sending_telegram:
             return
         self._sending_telegram = False
-        self.telegram_btn.setEnabled(True)
+        self._update_state()
+        self._set_status("Telegram send failed")
         self._log(f"Telegram: {message}")
         QMessageBox.warning(
             self, "Telegram", f"Could not send the PDF.\n\n{message}")
+        self._run_pending_pdf_rebuild()
+
+    def _run_pending_pdf_rebuild(self):
+        if not self._pdf_rebuild_pending:
+            return
+        self._pdf_rebuild_pending = False
+        self._generate_pdf(auto=True)
 
     # ── Callbacks from MainWindow ──
 
@@ -4430,26 +4544,33 @@ class ExtractTab(QWidget):
         except Exception as e:
             self._log(f"  [Warn] Could not move downloaded video into project: {e}")
 
-    def on_completed(self, page_count: int) -> bool:
+    def on_completed(self, page_count: int) -> None:
         """Finish extraction, then let the user review before generating."""
         dbg(f"on_completed: page_count={page_count}")
         if page_count == 0:
+            self._finish_photos_backup(restore=True)
+            self._restore_previous_pdf()
             self._log("No pages captured \u2014 check that the video contains visible sheet music and the crop region covers the score. Try lowering sensitivity in Settings.")
             self._reset_ui()
-            return False
+            return
 
+        self._finish_photos_backup(restore=False)
+        self._pre_extraction_pdf = None
+        self._watchdog.stop()
         self._move_downloaded_videos()
-        self._review_before_save()
+        changed = self._review_before_save()
         self._finish_extraction()
-        return False
+        self._rebuild_after_review(changed)
 
     def _review_title(self) -> str:
         """The title the PDF will print: PDF name first, otherwise the project."""
         return self.pdf_name_edit.text().strip() or self.get_project_name()
 
-    def _review_before_save(self):
+    def _review_before_save(self) -> bool:
         """Show the pages as they will print before the PDF is made."""
-        ReviewPagesDialog(self._api, self._review_title(), self).exec()
+        dialog = ReviewPagesDialog(self._api, self._review_title(), self)
+        dialog.exec()
+        return dialog.changed
 
     def _after_review(self):
         """Flags are already saved; reflect them on the main screen."""
@@ -4461,6 +4582,7 @@ class ExtractTab(QWidget):
     def _finish_extraction(self):
         """Return to the main screen after extraction and review."""
         self._busy = False
+        self._busy_cancellable = True
         self._reextract_mode = False
         self._has_existing_score = True
         self._watchdog.stop()
@@ -4483,49 +4605,86 @@ class ExtractTab(QWidget):
     def _on_review_pages(self):
         if self._api.get_page_count() == 0:
             return
-        ReviewPagesDialog(self._api, self._review_title(), self).exec()
+        dialog = ReviewPagesDialog(self._api, self._review_title(), self)
+        dialog.exec()
         self._after_review()
         self._update_state()
+        self._rebuild_after_review(dialog.changed)
 
-    def on_pdf_completed(self, page_count: int):
-        output_path = self.get_output_path()
+    def _rebuild_after_review(self, pages_changed: bool):
+        """Build the PDF after review, unless the existing one is still current."""
+        if not self.project_edit.text().strip():
+            return
+        if self._api.get_included_page_count() == 0:
+            return
+        has_pdf = bool(self._completed_pdf_path
+                       and os.path.exists(self._completed_pdf_path))
+        if has_pdf and not pages_changed:
+            return
+        if self._sending_telegram:
+            self._pdf_rebuild_pending = True
+            self._set_status(
+                "PDF update queued until the Telegram send finishes")
+            return
+        self._generate_pdf(auto=True)
+
+    def on_pdf_completed(self, output_path: str, page_count: int):
         dbg(f"on_pdf_completed: page_count={page_count}, path={output_path}")
+        auto = self._pdf_auto
+        self._pdf_auto = False
         self._completed_pdf_path = output_path
-        self._has_existing_score = True
-        self._reextract_mode = False
         self._busy = False
-        self.cancel_btn.setEnabled(False)
+        self._busy_cancellable = True
+        self._watchdog.stop()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
         self._update_state()
-        self.open_pdf_btn.setVisible(True)
-        self.open_pdf_btn.setEnabled(True)
         self.page_badge.setText(f"Pages: {page_count}")
-        self._set_status(f"Score ready — {page_count} pages in the PDF", peak=True)
-        self._log(f"PDF saved: {output_path}")
+        if auto:
+            self._set_status(f"PDF updated — {page_count} pages", peak=True)
+            self._log(f"PDF rebuilt automatically: {output_path}")
+        else:
+            self._set_status(
+                f"Score ready — {page_count} pages in the PDF", peak=True)
+            self._log(f"PDF saved: {output_path}")
         self._refresh_completer()
 
     def on_cancelled(self):
         dbg("on_cancelled")
+        self._finish_photos_backup(restore=True)
+        self._restore_previous_pdf()
         self._log("Cancelled — no pages were captured")
         self._reset_ui()
 
     def on_cancelled_with_pages(self, page_count: int):
         dbg(f"on_cancelled_with_pages: {page_count}")
-        self.cancel_btn.setEnabled(False)
+        self._finish_photos_backup(restore=False)
+        self._pre_extraction_pdf = None
+        self._watchdog.stop()
         self.page_badge.setText(f"Pages: {page_count}")
         self._log(f"Extraction cancelled — {page_count} page(s) captured")
         self._move_downloaded_videos()
-        self._review_before_save()
+        changed = self._review_before_save()
         self._finish_extraction()
+        self._rebuild_after_review(changed)
 
     def on_error(self, message: str):
         dbg(f"on_error: {message}")
+        self._finish_photos_backup(restore=True)
+        self._restore_previous_pdf()
         self._log(f"[Error] {message}")
         self._show_log(True)
         if not self._busy:
             QMessageBox.critical(self, "Error", message)
+        pdf_failed = message.startswith("PDF generation failed")
+        if pdf_failed:
+            self._pdf_auto = False
         self._reset_ui()
         lowered = message.lower()
-        if lowered.startswith("download cancelled"):
+        if pdf_failed:
+            self._set_status(
+                "PDF not updated — close the PDF and click Rebuild PDF")
+        elif lowered.startswith("download cancelled"):
             self._set_status("Download cancelled")
         elif lowered.startswith("video download failed"):
             self._set_status(message.splitlines()[0])
@@ -4538,8 +4697,21 @@ class ExtractTab(QWidget):
 
     def on_progress(self, phase: str, percent: float, detail: str):
         dbg(f"on_progress: phase={phase}, percent={percent:.0f}%, detail={detail}")
-        self._watchdog.start(300000)
         self._tick_busy_clock()
+        if phase == "generating_pdf":
+            # PDF generation is not cancellable and has no page-by-page count:
+            # keep the bar indeterminate and leave the watchdog off.
+            if percent >= 100:
+                self.progress_bar.setRange(0, 100)
+                self.progress_bar.setValue(100)
+            else:
+                self.progress_bar.setRange(0, 0)
+            if self._pdf_auto and percent < 100:
+                self._set_status("Rebuilding PDF…")
+            else:
+                self._set_status(detail or "Generating PDF…")
+            return
+        self._watchdog.start(300000)
         if phase == "downloading":
             if percent >= 100:
                 # The low-res scan copy downloads after the main file and
@@ -4572,13 +4744,9 @@ class ExtractTab(QWidget):
     def _reset_ui(self):
         dbg("_reset_ui")
         self._busy = False
+        self._busy_cancellable = True
         self._reextract_mode = False
-        main_win = self.window()
-        if hasattr(main_win, '_generating_pdf'):
-            main_win._generating_pdf = False
         self._watchdog.stop()
-        self.cancel_btn.setEnabled(False)
-        self.open_pdf_btn.setVisible(False)
         self.page_badge.setText("")
         self.progress_bar.setRange(0, 100)
         self.download_btn.setEnabled(True)
@@ -4617,7 +4785,6 @@ class MainWindow(QMainWindow):
         self.api = GuiApi()
         self.signals = ExtractionSignals()
         self.signals.wire(self.api)
-        self._generating_pdf = False
 
         # Central widget
         central = QWidget()
@@ -4747,6 +4914,7 @@ class MainWindow(QMainWindow):
         self.signals.cancelled.connect(self._on_cancelled)
         self.signals.cancelled_with_pages.connect(self._on_cancelled_with_pages)
         self.signals.download_done.connect(self._on_yt_downloaded)
+        self.signals.pdf_completed.connect(self.extract_tab.on_pdf_completed)
         self.signals.telegram_sent.connect(self.extract_tab.on_telegram_sent)
         self.signals.telegram_detected.connect(self.config_tab.on_telegram_detected)
         self.signals.telegram_failed.connect(self.extract_tab.on_telegram_failed)
@@ -4774,17 +4942,9 @@ class MainWindow(QMainWindow):
         self.extract_tab.on_error(message)
 
     def _on_completed(self, page_count: int):
-        if self._generating_pdf:
-            self._generating_pdf = False
-            self.extract_tab.on_pdf_completed(page_count)
-        else:
-            started_pdf = self.extract_tab.on_completed(page_count)
-            score_dir = self.extract_tab.get_project_dir()
-            self.api.open_debug_folder(score_dir)
-            if started_pdf:
-                self._generating_pdf = True
-            elif page_count == 0:
-                self.extract_tab._reset_ui()
+        self.extract_tab.on_completed(page_count)
+        score_dir = self.extract_tab.get_project_dir()
+        self.api.open_debug_folder(score_dir)
 
     def _on_cancelled(self):
         self.extract_tab.on_cancelled()

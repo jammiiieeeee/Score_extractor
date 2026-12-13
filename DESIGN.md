@@ -258,6 +258,13 @@ Borders are 1px solid, using `border` (#333333) at rest and `border-emphasized` 
 - **Width:** Always spans the full pinned footer. The page badge (`.count`, brass) and the run clock (`.muted`, `m:ss`) sit on the status line above it, never beside it, so the bar's width does not change between states.
 - **Runs:** Determinate while a percentage exists; indeterminate (animated brass chunk) while the app is working without a number — preparing a download, or the scan copy that follows the main download. The clock ticks every second for the same reason: motion is the app's proof of life.
 
+### Action Bar
+- **One writer:** `ExtractTab._update_state` sets every right-hand button's visibility, enabled state and tooltip. No action method toggles buttons directly.
+- **States:** Empty (Start only, disabled), Ready (Start), Busy (Cancel only when the operation is cancellable), Pages (Re-extract, Rebuild PDF, Review), PDF ready (all five actions). PDF generation is not cancellable and shows no action button.
+- **Rules:** Open PDF and Send appear together when a generated PDF exists. Open stays visible after clicking it. Rebuild PDF needs a project name and at least one included page. Re-extract needs a video. Send is disabled while a send runs, and Rebuild PDF is disabled during a send so a new PDF cannot overwrite the file mid-upload.
+- **Auto-rebuild:** Closing Review after a page change rebuilds the PDF automatically; an unchanged review keeps the existing file. Success reads "PDF updated — N pages"; failure reads "PDF not updated — close the PDF and click Rebuild PDF".
+- **Confirmation dialogs:** the destructive action uses `.danger`, the safe exit uses `.secondary`, Cancel stays the Enter default, and hand-built dialogs use no stock icon. One red action and one dark exit, never two brass primaries.
+
 ### Slider / Seek Bar
 - **Style:** Dual-handle seek bar for video trimming. Groove (#282828) at 4px height with xxs (2px) radius. Circular handles (16px diameter, lg (8px) radius) in Warm Brass with 2px dark outline for definition.
 

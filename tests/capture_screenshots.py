@@ -105,8 +105,9 @@ def main():
 
     # 6. PDF ready
     tab._peak_style = True
-    tab._completed_pdf_path = "output/TestScore/TestScore.pdf"
-    tab.on_pdf_completed(10)
+    pdf_path = output_dir / "TestScore.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    tab.on_pdf_completed(str(pdf_path), 10)
     app.processEvents()
     capture(window, output_dir / "06_pdf_ready.png")
     print("Captured: 06_pdf_ready.png")
@@ -151,15 +152,15 @@ def main():
     capture(window, output_dir / "11_youtube_mode.png")
     print("Captured: 11_youtube_mode.png")
 
-    # 12. Re-extract mode
+    # 12. Pages ready to review
     tab.local_radio.setChecked(True)
     tab._on_source_toggled()
-    tab._reextract_mode = True
     tab._api.set_pages(make_dummy_frames(5))
+    tab.project_edit.setText("TestScore")
     tab._update_state()
     app.processEvents()
-    capture(window, output_dir / "12_reextract_mode.png")
-    print("Captured: 12_reextract_mode.png")
+    capture(window, output_dir / "12_pages_ready.png")
+    print("Captured: 12_pages_ready.png")
 
     window.close()
     print(f"\nAll screenshots saved to: {output_dir}")

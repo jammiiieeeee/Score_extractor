@@ -14,6 +14,7 @@ import threading
 import time
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock
 
@@ -302,6 +303,67 @@ class TestStartExtraction:
     def test_requires_output_and_name(self, api, synthetic_video):
         with pytest.raises(RuntimeError, match="output_folder and score_name"):
             api.start_extraction(synthetic_video, no_ocr=True, end_offset=5.0)
+
+    def test_preserve_existing_keeps_pages_at_start(
+            self, api, synthetic_video, synthetic_images, tmp_path):
+        for img in synthetic_images:
+            api.add_page(img)
+        started = []
+        api._run_extraction = lambda *args, **kwargs: started.append(True)
+
+        api.start_extraction(
+            synthetic_video, no_ocr=True, start_time=0.0, end_offset=0.0,
+            output_folder=str(tmp_path), score_name="kept",
+            preserve_existing=True)
+
+        assert wait_for(lambda: started, timeout=5.0)
+        assert api.get_page_count() == len(synthetic_images)
+
+    def test_without_preserve_clears_pages_at_start(
+            self, api, synthetic_video, synthetic_images, tmp_path):
+        for img in synthetic_images:
+            api.add_page(img)
+        started = []
+        api._run_extraction = lambda *args, **kwargs: started.append(True)
+
+        api.start_extraction(
+            synthetic_video, no_ocr=True, start_time=0.0, end_offset=0.0,
+            output_folder=str(tmp_path), score_name="new")
+
+        assert wait_for(lambda: started, timeout=5.0)
+        assert api.get_page_count() == 0
+
+    def test_empty_cancel_keeps_existing_score(
+            self, api, tmp_path, monkeypatch):
+        score_dir = tmp_path / "kept"
+        score_dir.mkdir()
+        old_pdf = score_dir / "old.pdf"
+        old_pdf.write_bytes(b"%PDF-1.4")
+        api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        cancelled = threading.Event()
+        api.set_on_cancelled(lambda: cancelled.set())
+
+        class FakeUseCase:
+            def __init__(self, *args):
+                pass
+
+            def execute(self, request):
+                return SimpleNamespace(
+                    page_records=[], pages=[], manifest=None)
+
+        monkeypatch.setattr(
+            "src.api.gui_api.ExtractScoreUseCase", FakeUseCase)
+        api._video_info = SimpleNamespace(path="dummy.mp4")
+        api._cancel_flag = True
+
+        api._run_extraction(
+            True, 0.0, 0.0, False, str(tmp_path), "kept",
+            None, "auto", True)
+
+        assert cancelled.is_set()
+        assert api.get_page_count() == 1
+        assert old_pdf.exists()
+        assert api.get_extraction_state().phase == "idle"
 
 
 class TestCancelExtraction:
@@ -662,3 +724,42 @@ class TestTelegram:
         pdf.write_bytes(b"%PDF")
         with pytest.raises(RuntimeError, match="Settings"):
             api.send_pdf_to_telegram(str(pdf), "", "42")
+
+
+class TestPdfCompletion:
+    def test_pdf_completion_carries_path_and_count(
+            self, api, synthetic_images, tmp_path):
+        for img in synthetic_images:
+            api.add_page(img)
+        out = tmp_path / "score.pdf"
+        done = threading.Event()
+        result = []
+        extraction = []
+        api.set_on_pdf_completed(
+            lambda path, count: (result.append((path, count)), done.set()))
+        api.set_on_completed(lambda count: extraction.append(count))
+
+        api.generate_pdf(str(out))
+
+        assert done.wait(30)
+        assert result == [(str(out), len(synthetic_images))]
+        assert extraction == []
+        assert out.exists()
+
+    def test_pdf_failure_does_not_emit_completion(
+            self, api, synthetic_images, tmp_path):
+        for img in synthetic_images:
+            api.add_page(img)
+        done = threading.Event()
+        result = []
+        errors = []
+        api.set_on_pdf_completed(lambda *args: result.append(args))
+        api.set_on_error(lambda msg: (errors.append(msg), done.set()))
+        api._pdf_service.create_pdf = MagicMock(
+            side_effect=RuntimeError("disk full"))
+
+        api.generate_pdf(str(tmp_path / "score.pdf"))
+
+        assert done.wait(30)
+        assert result == []
+        assert errors and "disk full" in errors[0]

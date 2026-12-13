@@ -194,9 +194,10 @@ class TestExtractTabLayout:
         tab = window.extract_tab
         tab._busy = False
         tab._peak_style = True
-        tab._completed_pdf_path = "dummy.pdf"
         tab._api.set_pages(make_dummy_frames(10))
-        tab.on_pdf_completed(10)
+        pdf = tmp_path / "Score.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab.on_pdf_completed(str(pdf), 10)
         process_events()
 
         screenshot = capture_widget(window, tmp_path, "state_pdf_ready")
@@ -476,6 +477,23 @@ class TestExtractLayout:
         window.config_tab.apply_to_api()
         assert window.api.get_config()["boundary_offset_px"] == 37
 
+    def test_loading_saved_score_adopts_its_pdf(self, window, tmp_path):
+        score_dir = tmp_path / "PdfScore"
+        photos = score_dir / "photos"
+        photos.mkdir(parents=True)
+        cv2.imwrite(
+            str(photos / "page_001_merged.png"),
+            np.full((100, 100, 3), 200, dtype=np.uint8),
+        )
+        pdf = score_dir / "PdfScore.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+
+        assert window.extract_tab._load_existing_score(str(score_dir))
+
+        assert window.extract_tab._completed_pdf_path == str(pdf)
+        assert not window.extract_tab.open_pdf_btn.isHidden()
+        assert not window.extract_tab.telegram_btn.isHidden()
+
     def test_log_starts_hidden_and_toggles(self, window):
         tab = window.extract_tab
         assert not tab.log_edit.isVisible()
@@ -577,8 +595,9 @@ class TestFullWorkflow:
         screenshots.append(capture_widget(window, output_dir, "06_completed"))
 
         tab._peak_style = True
-        tab._completed_pdf_path = "output/TestScore/TestScore.pdf"
-        tab.on_pdf_completed(10)
+        pdf = tmp_path / "TestScore.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab.on_pdf_completed(str(pdf), 10)
         process_events()
         screenshots.append(capture_widget(window, output_dir, "07_pdf_ready"))
 
@@ -620,6 +639,7 @@ class TestMinimumWindowSize:
         tab = window.extract_tab
         tab._busy = False
         tab._has_existing_score = True
+        tab.project_edit.setText("Score")
         tab._api.set_pages(make_dummy_frames(2))
         tab._update_state()
         process_events()

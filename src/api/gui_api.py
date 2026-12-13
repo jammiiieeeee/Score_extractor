@@ -107,6 +107,7 @@ class GuiApi:
         self._on_cancelled: Optional[Callable] = None
         self._on_cancelled_with_pages: Optional[Callable] = None
         self._on_download_completed: Optional[Callable] = None
+        self._on_pdf_completed: Optional[Callable] = None
         self._on_telegram_sent: Optional[Callable] = None
         self._on_telegram_detected: Optional[Callable] = None
         self._on_telegram_failed: Optional[Callable] = None
@@ -195,6 +196,13 @@ class GuiApi:
         if self._on_download_completed:
             try:
                 self._on_download_completed(path)
+            except Exception:
+                pass
+
+    def _emit_pdf_completed(self, output_path: str, page_count: int):
+        if self._on_pdf_completed:
+            try:
+                self._on_pdf_completed(output_path, page_count)
             except Exception:
                 pass
 
@@ -385,6 +393,9 @@ class GuiApi:
     def set_on_download_completed(self, fn: Optional[Callable]):
         self._on_download_completed = fn
 
+    def set_on_pdf_completed(self, fn: Optional[Callable]):
+        self._on_pdf_completed = fn
+
     def set_on_telegram_sent(self, fn: Optional[Callable]):
         self._on_telegram_sent = fn
 
@@ -401,7 +412,8 @@ class GuiApi:
     def start_extraction(self, video_path: Optional[str] = None, no_ocr: bool = False,
                          start_time: float = 2.0, end_offset: float = 0.0,
                          output_folder: str = "", score_name: str = "",
-                         dedup_mode: str = "auto") -> None:
+                         dedup_mode: str = "auto",
+                         preserve_existing: bool = False) -> None:
         if self.is_busy():
             raise RuntimeError("Extraction or PDF generation already in progress")
 
@@ -415,13 +427,14 @@ class GuiApi:
             raise RuntimeError("output_folder and score_name are required")
 
         self._cancel_flag = False
-        self.clear_pages()
+        if not preserve_existing:
+            self.clear_pages()
         self._state = ExtractionState("extracting", 0, 0.0, 0.0)
         self._extraction_start_time = time.time()
 
         self._extraction_thread = threading.Thread(
             target=self._run_extraction,
-            args=(no_ocr, start_time, end_offset, self._debug_mode, output_folder, score_name, self._original_video_path, dedup_mode),
+            args=(no_ocr, start_time, end_offset, self._debug_mode, output_folder, score_name, self._original_video_path, dedup_mode, preserve_existing),
             daemon=True,
         )
         self._extraction_thread.start()
@@ -442,7 +455,8 @@ class GuiApi:
     def _run_extraction(self, no_ocr: bool, start_time: float, end_offset: float,
                         debug: bool, output_folder: str, score_name: str,
                         original_video_path: Optional[str] = None,
-                        dedup_mode: str = "auto"):
+                        dedup_mode: str = "auto",
+                        preserve_existing: bool = False):
         try:
             score_dir = self._file_service.prepare_output_dir(output_folder, score_name)
 
@@ -479,6 +493,20 @@ class GuiApi:
             ))
             pages = result.page_records or result.pages
             manifest_entries = result.manifest
+
+            if preserve_existing and not pages:
+                # Keep the previous score; the GUI restores the photos it
+                # moved aside before this run.
+                self._state.phase = "idle" if self._cancel_flag else "error"
+                if self._cancel_flag:
+                    self._emit_log(
+                        "Extraction cancelled — existing score kept")
+                    self._emit_cancelled()
+                else:
+                    self._emit_error(
+                        "Extraction failed: no pages were captured. "
+                        "The existing score and PDF were kept.")
+                return
 
             self._pages.set_pages(pages)
             # Persist the page list as soon as extraction ends, so the score
@@ -761,32 +789,36 @@ class GuiApi:
 
             self._pdf_service.create_pdf(pages, output, self._config, title_hint=final_title)
 
-            self._emit_progress("generating_pdf", 100.0, "PDF generated successfully")
-            self._emit_completed(included_count)
-
             score_dir = output.parent
 
-            # Copy video to score's video folder so it's portable
-            import shutil
-            video_dir = score_dir / "video"
-            video_dir.mkdir(parents=True, exist_ok=True)
-            if self._video_path and os.path.exists(self._video_path):
-                src = Path(self._video_path)
-                dst = video_dir / src.name
-                if not dst.exists():
-                    shutil.copy2(str(src), str(dst))
-                self._video_path = str(dst)
-                # Also relocate original_video_path if set
-                if self._original_video_path and os.path.exists(self._original_video_path):
-                    orig_src = Path(self._original_video_path)
-                    orig_dst = video_dir / orig_src.name
-                    if not orig_dst.exists():
-                        shutil.copy2(str(orig_src), str(orig_dst))
-                    self._original_video_path = str(orig_dst)
+            # Video copy and metadata are side work: a warning must not turn a
+            # finished PDF into a failed one.
+            try:
+                import shutil
+                video_dir = score_dir / "video"
+                video_dir.mkdir(parents=True, exist_ok=True)
+                if self._video_path and os.path.exists(self._video_path):
+                    src = Path(self._video_path)
+                    dst = video_dir / src.name
+                    if not dst.exists():
+                        shutil.copy2(str(src), str(dst))
+                    self._video_path = str(dst)
+                    # Also relocate original_video_path if set
+                    if self._original_video_path and os.path.exists(self._original_video_path):
+                        orig_src = Path(self._original_video_path)
+                        orig_dst = video_dir / orig_src.name
+                        if not orig_dst.exists():
+                            shutil.copy2(str(orig_src), str(orig_dst))
+                        self._original_video_path = str(orig_dst)
+            except Exception as e:
+                self._emit_log(f"  [Warn] Could not copy the video into the project: {e}")
 
-            meta = self._write_score_metadata(score_dir, final_title)
-            self._loaded_score_path = str(score_dir)
-            self._loaded_score_metadata = meta
+            try:
+                meta = self._write_score_metadata(score_dir, final_title)
+                self._loaded_score_path = str(score_dir)
+                self._loaded_score_metadata = meta
+            except Exception as e:
+                self._emit_log(f"  [Warn] Could not write metadata.json: {e}")
 
             diag_dir = score_dir / "diagnostics"
             if diag_dir.exists():
@@ -797,17 +829,21 @@ class GuiApi:
                 except Exception as e:
                     self._emit_log(f"  [Warn] Diagnostics HTML failed: {e}")
 
+            self._state.phase = "done"
+            self._emit_progress("generating_pdf", 100.0, "PDF generated successfully")
+            self._emit_pdf_completed(str(output), included_count)
+
         except Exception as e:
+            self._state.phase = "error"
             msg = str(e)
             hint = ""
             if "Permission" in msg:
-                hint = "\nThe output file may be open in another program (e.g. a PDF viewer). Close it and try Regenerate PDF."
+                hint = "\nThe output file may be open in another program (e.g. a PDF viewer). Close it and click Rebuild PDF again."
             elif "No pages" in msg:
                 hint = "\nExtract pages first before generating a PDF."
             self._emit_error(f"PDF generation failed: {msg}{hint}")
 
         finally:
-            self._state.phase = "idle"
             self._pdf_thread = None
 
     # ── Telegram ─────────────────────────────────────────────────────────

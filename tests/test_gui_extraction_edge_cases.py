@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
@@ -131,10 +133,10 @@ class TestWatchdogTimeout:
 @pytest.mark.unit
 class TestOnCompletedZeroPages:
 
-    def test_on_completed_zero_pages_returns_false(self, tab):
+    def test_on_completed_zero_pages_returns_none(self, tab):
         tab._busy = True
         result = tab.on_completed(0)
-        assert result is False
+        assert result is None
         assert tab._busy is False
         assert any("No pages captured" in line for line in tab.log_edit.toPlainText().splitlines())
 
@@ -196,6 +198,7 @@ class TestOnCancelledWithPages:
         class FakeDialog:
             def __init__(self, api, title, parent):
                 calls.append(title)
+                self.changed = False
 
             def exec(self):
                 return 0
@@ -241,21 +244,26 @@ class TestResetUI:
 @pytest.mark.unit
 class TestMainWindowSignalDispatch:
 
-    def test_on_completed_does_not_start_a_pdf(self, main_window):
-        main_window._generating_pdf = False
-        main_window.extract_tab.on_completed = lambda _pc: False
-        main_window._on_completed(5)
-        assert main_window._generating_pdf is False
-
-    def test_on_completed_second_call_is_pdf_done(self, main_window):
-        from app_gui import MainWindow
-        # First call arms the flag
-        main_window._generating_pdf = True
-        # Second call: extract_tab.on_completed should NOT be called again
+    def test_on_completed_only_finishes_extraction(self, main_window):
         called = []
-        main_window.extract_tab.on_completed = lambda _pc: called.append(_pc)
+        main_window.extract_tab.on_completed = lambda pc: called.append(pc)
         main_window._on_completed(5)
-        assert called == []  # on_completed NOT called on second time
+        assert called == [5]
+
+    def test_pdf_completed_signal_updates_the_row(
+            self, main_window, tmp_path):
+        tab = main_window.extract_tab
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Score")
+        pdf = tmp_path / "Score.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+
+        main_window.signals.pdf_completed.emit(str(pdf), 4)
+
+        assert tab._completed_pdf_path == str(pdf)
+        assert tab._busy is False
+        assert not tab.open_pdf_btn.isHidden()
+        assert not tab.telegram_btn.isHidden()
 
     def test_on_error_calls_extract_tab(self, main_window):
         from app_gui import MainWindow
@@ -383,3 +391,235 @@ class TestDownloadExistingScore:
         assert loaded == []
         assert tab._busy is False
         assert "not opened" in tab.status_label.text()
+
+
+@pytest.mark.unit
+class TestActionRowStates:
+    """The bottom-right row follows the documented matrix."""
+
+    ALL_BUTTONS = (
+        "reextract_btn", "extract_btn", "generate_btn", "review_btn",
+        "open_pdf_btn", "telegram_btn", "cancel_btn",
+    )
+
+    def _assert_only(self, tab, *visible):
+        for name in self.ALL_BUTTONS:
+            button = getattr(tab, name)
+            if name in visible:
+                assert not button.isHidden(), f"{name} should be visible"
+            else:
+                assert button.isHidden(), f"{name} should be hidden"
+
+    def test_empty_row_shows_a_disabled_start(self, tab):
+        tab._api.clear_pages()
+        tab._video_path = None
+        tab.project_edit.setText("")
+        tab._busy = False
+        tab._update_state()
+
+        self._assert_only(tab, "extract_btn")
+        assert not tab.extract_btn.isEnabled()
+
+    def test_ready_row_enables_start(self, tab, tmp_path):
+        video = tmp_path / "video.mp4"
+        video.write_bytes(b"x")
+        tab._video_path = str(video)
+        tab.project_edit.setText("Score")
+        tab._busy = False
+        tab._update_state()
+
+        self._assert_only(tab, "extract_btn")
+        assert tab.extract_btn.isEnabled()
+
+    def test_cancellable_busy_shows_only_cancel(self, tab):
+        tab._busy = True
+        tab._busy_cancellable = True
+        tab._update_state()
+
+        self._assert_only(tab, "cancel_btn")
+        assert tab.cancel_btn.isEnabled()
+
+    def test_pdf_busy_shows_no_action(self, tab):
+        tab._busy = True
+        tab._busy_cancellable = False
+        tab._update_state()
+
+        self._assert_only(tab)
+
+    def test_pages_row_offers_review_generate_reextract(self, tab):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab._video_path = None
+        tab.project_edit.setText("Score")
+        tab._busy = False
+        tab._update_state()
+
+        self._assert_only(tab, "reextract_btn", "generate_btn", "review_btn")
+        assert tab.generate_btn.isEnabled()
+        assert tab.review_btn.isEnabled()
+        assert not tab.reextract_btn.isEnabled()
+
+    def test_pdf_ready_shows_open_and_send(self, tab, tmp_path):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Score")
+        pdf = tmp_path / "Score.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(pdf)
+        tab._busy = False
+        tab._update_state()
+
+        self._assert_only(
+            tab, "reextract_btn", "generate_btn", "review_btn",
+            "open_pdf_btn", "telegram_btn")
+
+    def test_no_project_name_keeps_generate_disabled(self, tab):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("")
+        tab._busy = False
+        tab._update_state()
+
+        assert not tab.generate_btn.isEnabled()
+
+    def test_typing_a_name_enables_start(self, tab, tmp_path):
+        video = tmp_path / "video.mp4"
+        video.write_bytes(b"x")
+        tab._video_path = str(video)
+        tab.project_edit.setText("")
+        tab._busy = False
+        tab._update_state()
+        assert not tab.extract_btn.isEnabled()
+
+        tab.project_edit.setText("Song")
+
+        assert tab.extract_btn.isEnabled()
+
+    def test_generating_hides_send_and_cancel(self, tab, tmp_path):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Score")
+        old_pdf = tmp_path / "old.pdf"
+        old_pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(old_pdf)
+        tab._busy = False
+        tab._update_state()
+        assert not tab.telegram_btn.isHidden()
+
+        tab._api.generate_pdf = MagicMock()
+        try:
+            tab._generate_pdf()
+
+            assert tab._busy
+            assert tab._completed_pdf_path is None
+            self._assert_only(tab)
+        finally:
+            tab._reset_ui()
+
+    def test_open_keeps_open_and_send_visible(self, tab, tmp_path):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Score")
+        pdf = tmp_path / "Score.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(pdf)
+        tab._busy = False
+        tab._update_state()
+
+        with patch("app_gui.os.startfile") as startfile:
+            tab._open_pdf()
+
+        startfile.assert_called_once_with(str(pdf))
+        assert not tab.open_pdf_btn.isHidden()
+        assert not tab.telegram_btn.isHidden()
+
+    def test_missing_pdf_clears_the_row(self, tab, tmp_path, monkeypatch):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Score")
+        tab._completed_pdf_path = str(tmp_path / "gone.pdf")
+        tab._busy = False
+        tab._update_state()
+        monkeypatch.setattr(
+            "app_gui.QMessageBox.warning", lambda *a, **k: None)
+
+        tab._open_pdf()
+
+        assert tab._completed_pdf_path is None
+        assert tab.open_pdf_btn.isHidden()
+        assert tab.telegram_btn.isHidden()
+
+    def test_sending_telegram_disables_generate(self, tab, tmp_path):
+        tab._api.clear_pages()
+        tab._api.add_page(np.full((60, 160, 3), 200, dtype=np.uint8))
+        tab.project_edit.setText("Score")
+        pdf = tmp_path / "Score.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        tab._completed_pdf_path = str(pdf)
+        tab._busy = False
+        tab._sending_telegram = True
+        tab._update_state()
+
+        assert not tab.generate_btn.isEnabled()
+        assert not tab.telegram_btn.isEnabled()
+        assert not tab.open_pdf_btn.isHidden()
+        tab._sending_telegram = False
+
+
+@pytest.mark.unit
+class TestReextractSafety:
+    def test_backup_restores_old_photos(self, tab, tmp_path):
+        score = tmp_path / "Score"
+        photos = score / "photos"
+        photos.mkdir(parents=True)
+        old = photos / "page_001_merged.png"
+        old.write_bytes(b"old")
+
+        tab._backup_existing_photos(str(score))
+
+        backup = score / "photos.rextract-backup"
+        assert not photos.exists()
+        assert (backup / "page_001_merged.png").read_bytes() == b"old"
+
+        photos.mkdir()
+        (photos / "page_001_merged.png").write_bytes(b"new")
+
+        tab._finish_photos_backup(restore=True)
+
+        assert (photos / "page_001_merged.png").read_bytes() == b"old"
+        assert not backup.exists()
+
+    def test_backup_discard_keeps_new_photos(self, tab, tmp_path):
+        score = tmp_path / "Score"
+        photos = score / "photos"
+        photos.mkdir(parents=True)
+        (photos / "page_001_merged.png").write_bytes(b"old")
+
+        tab._backup_existing_photos(str(score))
+        (score / "photos").mkdir()
+        new = score / "photos" / "page_001_merged.png"
+        new.write_bytes(b"new")
+
+        tab._finish_photos_backup(restore=False)
+
+        assert new.read_bytes() == b"new"
+        assert not (score / "photos.rextract-backup").exists()
+
+    def test_confirm_applies_one_hierarchy(self, tab, monkeypatch):
+        boxes = []
+        monkeypatch.setattr(
+            "app_gui.QMessageBox.exec",
+            lambda self: boxes.append(self) or 0)
+        monkeypatch.setattr(
+            "app_gui.QMessageBox.clickedButton",
+            lambda self: next(
+                b for b in self.buttons()
+                if b.property("class") == "danger"))
+
+        assert tab._confirm("Title", "Text", "Info", "Replace", "danger")
+
+        box = boxes[0]
+        classes = {b.text(): b.property("class") for b in box.buttons()}
+        assert classes == {"Replace": "danger", "Cancel": "secondary"}
+        assert box.defaultButton().text() == "Cancel"
+        assert box.icon() == QMessageBox.Icon.NoIcon

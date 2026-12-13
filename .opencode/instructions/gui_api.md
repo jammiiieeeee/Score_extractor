@@ -72,7 +72,7 @@ class ScoreInfo:
 
 | # | Method | Signature | Description |
 |---|--------|-----------|-------------|
-| 13 | `start_extraction(video_path, no_ocr, start_time, duration, output_folder, score_name, dedup_mode="auto")` | → None | Start extraction on background thread |
+| 13 | `start_extraction(video_path, no_ocr, start_time, duration, output_folder, score_name, dedup_mode="auto", preserve_existing=False)` | → None | Start extraction on background thread. `preserve_existing=True` keeps current pages and the old score when the run yields nothing |
 | 14 | `cancel_extraction()` | `→ None` | Set cancellation flag |
 | 15 | `get_extraction_state()` | `→ ExtractionState` | Current phase + metadata |
 
@@ -87,9 +87,10 @@ class ScoreInfo:
 | 20 | `set_on_completed(fn)` | `fn(page_count) → None` | Operation finished |
 | 21 | `set_on_cancelled(fn)` | `fn() → None` | Cancellation acknowledged |
 | 22 | `set_on_download_completed(fn)` | `fn(path) → None` | YouTube download finished |
-| 23 | `set_on_telegram_sent(fn)` | `fn(chat_id) → None` | Score PDF sent |
-| 24 | `set_on_telegram_detected(fn)` | `fn(chat_id) → None` | Bot chat found and confirmed |
-| 25 | `set_on_telegram_failed(fn)` | `fn(message) → None` | Telegram send or detect failed |
+| 23 | `set_on_pdf_completed(fn)` | `fn(output_path, page_count) → None` | PDF written and all side work finished |
+| 24 | `set_on_telegram_sent(fn)` | `fn(chat_id) → None` | Score PDF sent |
+| 25 | `set_on_telegram_detected(fn)` | `fn(chat_id) → None` | Bot chat found and confirmed |
+| 26 | `set_on_telegram_failed(fn)` | `fn(message) → None` | Telegram send or detect failed |
 
 ### Page Management (10)
 
@@ -119,6 +120,11 @@ flag survives a reload.
 |---|--------|-----------|-------------|
 | 33 | `generate_pdf(output_path, title)` | `str, str? → None` | Generate PDF on background thread |
 | 34 | `regenerate_from_dir(score_dir, output_path)` | `str, str? → None` | Load pages from dir with their saved crop, generate PDF |
+
+PDF success is reported through `on_pdf_completed(output_path, page_count)`,
+not `on_completed`; the callback runs after the video copy, metadata and
+diagnostics. A failure emits `on_error` and sets phase `error`, never
+`pdf_completed`. Side work logs warnings and does not fail a written PDF.
 
 ### YouTube Download (1)
 

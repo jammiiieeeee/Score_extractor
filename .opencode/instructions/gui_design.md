@@ -73,22 +73,29 @@ Single unified interface driven by the **Project** field at the top.
 | State | Buttons | Behavior |
 |-------|---------|----------|
 | New project + video ready | **Start Extraction** | Full pipeline |
-| Extraction complete / existing score | **Review Pages**, **Generate PDF**, **Re-extract** | Review opens after extraction; Generate PDF stays disabled while no page is included and the status line explains how to restore one |
-| Existing score loaded | **Review Pages**, **Generate PDF**, **Re-extract** | Review edits flags; Generate PDF waits for the user |
-| Busy | **Cancel** | Calls `GuiApi.cancel_extraction()` |
-| PDF complete | **Open PDF**, **Review Pages**, **Generate PDF** | `os.startfile(output_path)`; editing flags in review only regenerates when the user presses Generate PDF |
+| Extraction complete / existing score | **Review Pages**, **Rebuild PDF**, **Re-extract** | Review opens after extraction; closing it rebuilds the PDF automatically when pages changed, or when no PDF exists. Rebuild PDF stays disabled while no page is included |
+| Existing score loaded | **Review Pages**, **Rebuild PDF**, **Re-extract** | An existing PDF is adopted, so Open/Send work without a rebuild; Review edits flags and rebuilds on close when changed |
+| Busy (download/extract) | **Cancel** | Calls `GuiApi.cancel_extraction()` |
+| Busy (PDF) | none | PDF generation is not cancellable |
+| PDF complete | **Open PDF**, **Send to Telegram**, **Review Pages**, **Rebuild PDF** | `os.startfile(output_path)`; a rebuild reads the current crop/settings, which Review does not change |
 
 Review is part of the extraction flow: completing extraction, or cancelling
 after pages were captured, opens the review window. Closing it saves the page
-flags and returns to the main screen without generating a PDF.
+flags and rebuilds the PDF when a page changed or no PDF exists. Auto-rebuild
+success reads “PDF updated — N pages”; failure reads “PDF not updated — close
+the PDF and click Rebuild PDF”.
+
+Confirmation dialogs use `.danger` for the destructive action and `.secondary`
+for Cancel; Cancel is the Enter default and hand-built dialogs omit the stock
+blue question icon.
 
 The Extract tab scrolls its form when the window is too short. The action bar
-stays pinned at the bottom, so Review Pages and Generate PDF remain reachable
+stays pinned at the bottom, so Review Pages and Rebuild PDF remain reachable
 without scrolling. The crop preview keeps its 240px minimum height and never
 overlaps the controls beneath it.
 
 ### Cancel Button
-- Enabled only during extraction
+- Enabled only during extraction or a YouTube download
 - Calls `GuiApi.cancel_extraction()`
 
 ---
