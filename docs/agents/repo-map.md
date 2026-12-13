@@ -63,6 +63,7 @@ interfaces (OpenCV, PaddleOCR, ReportLab, yt-dlp). Nothing points inward.
 | `src/infrastructure/download_service.py` | `DownloadService`, `DownloadResult` — yt-dlp wrapper | — |
 | `src/infrastructure/file_service.py` | `FileService` — output dirs, page image save/load/delete, saved-score listing | `system_lifecycle.md` |
 | `src/infrastructure/diagnostics_service.py` | `generate_html_report` — debug charts from `page_manifest.json` + `extraction.log` | `system_lifecycle.md` |
+| `src/infrastructure/telegram_service.py` | `TelegramService` — Bot API PDF send, chat detect (stdlib urllib) | `gui_api.md` |
 
 ## Entry points
 
@@ -102,7 +103,7 @@ run_pipeline.py ──────► GuiApi (scripted)
 | Fixtures | `tests/conftest.py`, `tests/fixtures/` (sample video, real page-36 bar profile) |
 | Domain | `test_bar_profile_*`, `test_boundary_detector`, `test_deduplication`, `test_models`, `test_page_crop`, `test_page_store`, `test_page_lifecycle`, `test_config`, `test_double_crop_bug` |
 | Application | `test_use_cases`, `test_saved_score_records`, `test_cli*`, `test_integration_e2e`, `test_page_committer`, `test_frame_stepper`, `test_bar_profile_plotter` |
-| Infrastructure | `test_video_service`, `test_ocr_service`, `test_pdf_service`, `test_file_service`, `test_download_service`, `test_diagnostics_service` |
+| Infrastructure | `test_video_service`, `test_ocr_service`, `test_pdf_service`, `test_file_service`, `test_download_service`, `test_diagnostics_service`, `test_telegram_service` |
 | API / GUI | `test_gui_api*`, `test_gui_workflow`, `test_gui_sanitize`, `test_gui_extraction_edge_cases`, `test_gui_callbacks_resilience`, `test_review_pages`, `test_preview_seeker`, `test_gui_visual`, `test_library_tab`, `test_projects_folder` |
 
 ## Tools and scripts
@@ -122,6 +123,7 @@ run_pipeline.py ──────► GuiApi (scripted)
 
 Max 10 lines, newest first. Older lines get dropped (git has the history).
 
+- 2026-12-13 — Telegram send: Settings → Telegram stores a bot token/chat ID, Detect chat confirms it, and a Send to Telegram button next to Open PDF uploads the generated PDF — `src/infrastructure/telegram_service.py`, `src/domain/interfaces.py`, `src/api/gui_api.py`, `gui_bridge.py`, `app_gui.py`, `tests/test_telegram_service.py`, `tests/test_gui_api.py`
 - 2026-12-06 — Extract tab layout stability: opening the log no longer stretches the status row into a tall band, the crop ratio spin matches the combos so Fixed ratio doesn't resize the preview, the form fits the default and minimum window without scrolling, the scrollbar width is reserved while the log is open, and the Welcome step badge uses the documented type and radius steps — `app_gui.py`, `tests/test_gui_visual.py`, `DESIGN.md`
 - 2026-12-06 — Library polish: the card grid fills the window edge to edge at every size (cards share the leftover width instead of leaving a right-hand gap), long names elide with `…`, cards show a brass focus ring when tabbed to, dates read `Dec 6, 2026`, the list keeps its scroll position across refresh, and the empty-state heading sits on the 14px type step — `app_gui.py`, `tests/test_library_tab.py`
 - 2026-11-17 — opening a project with no video (or a missing one) clears the previous video and shows the project's first saved page, so switching projects in the Library actually updates the preview — `app_gui.py`, `tests/test_library_tab.py`

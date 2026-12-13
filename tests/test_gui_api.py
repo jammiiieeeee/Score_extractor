@@ -10,6 +10,7 @@ Run: pytest tests/test_gui_api.py -v --timeout=120
 import os
 import json
 import shutil
+import threading
 import time
 import tempfile
 from pathlib import Path
@@ -630,3 +631,34 @@ class TestIsBusy:
 
     def test_returns_bool(self, api):
         assert isinstance(api.is_busy(), bool)
+
+
+class TestTelegram:
+    def test_send_pdf_fires_callbacks(self, api, tmp_path):
+        pdf = tmp_path / "score.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        calls = []
+
+        class FakeTelegram:
+            def send_document(self, token, chat_id, file_path, caption=""):
+                calls.append((token, chat_id, Path(file_path), caption))
+
+        api._telegram_service = FakeTelegram()
+        sent = threading.Event()
+        api.set_on_telegram_sent(lambda chat_id: sent.set())
+
+        api.send_pdf_to_telegram(str(pdf), "token", "42", caption="Score")
+
+        assert sent.wait(2)
+        assert calls == [("token", "42", pdf, "Score")]
+
+    def test_send_pdf_requires_existing_file(self, api, tmp_path):
+        with pytest.raises(RuntimeError, match="PDF not found"):
+            api.send_pdf_to_telegram(
+                str(tmp_path / "missing.pdf"), "token", "42")
+
+    def test_send_pdf_requires_credentials(self, api, tmp_path):
+        pdf = tmp_path / "score.pdf"
+        pdf.write_bytes(b"%PDF")
+        with pytest.raises(RuntimeError, match="Settings"):
+            api.send_pdf_to_telegram(str(pdf), "", "42")

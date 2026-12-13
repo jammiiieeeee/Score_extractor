@@ -143,3 +143,19 @@ class IPdfService(ABC):
         so an image and its crop can never drift apart.
         """
         pass
+
+class ITelegramService(ABC):
+    @abstractmethod
+    def send_document(self, token: str, chat_id: str, file_path: Path, caption: str = "") -> None:
+        """Upload one file (the score PDF) to a Telegram chat."""
+        pass
+
+    @abstractmethod
+    def send_message(self, token: str, chat_id: str, text: str) -> None:
+        """Send a plain text message (used to confirm the connection)."""
+        pass
+
+    @abstractmethod
+    def detect_chat(self, token: str) -> Tuple[str, str]:
+        """Return (chat_id, title) of the latest chat that messaged the bot."""
+        pass

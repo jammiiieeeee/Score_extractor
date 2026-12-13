@@ -76,7 +76,7 @@ class ScoreInfo:
 | 14 | `cancel_extraction()` | `→ None` | Set cancellation flag |
 | 15 | `get_extraction_state()` | `→ ExtractionState` | Current phase + metadata |
 
-### Callback Registry (7)
+### Callback Registry
 
 | # | Method | Signature | Description |
 |---|--------|-----------|-------------|
@@ -87,6 +87,9 @@ class ScoreInfo:
 | 20 | `set_on_completed(fn)` | `fn(page_count) → None` | Operation finished |
 | 21 | `set_on_cancelled(fn)` | `fn() → None` | Cancellation acknowledged |
 | 22 | `set_on_download_completed(fn)` | `fn(path) → None` | YouTube download finished |
+| 23 | `set_on_telegram_sent(fn)` | `fn(chat_id) → None` | Score PDF sent |
+| 24 | `set_on_telegram_detected(fn)` | `fn(chat_id) → None` | Bot chat found and confirmed |
+| 25 | `set_on_telegram_failed(fn)` | `fn(message) → None` | Telegram send or detect failed |
 
 ### Page Management (10)
 
@@ -152,12 +155,25 @@ flag survives a reload.
 
 ## Threading Model
 
-Three independent background threads:
+Four background threads:
 - `_extraction_thread` — extraction pipeline
 - `_pdf_thread` — PDF generation
 - `_download_thread` — YouTube download
+- `_telegram_thread` — optional PDF send / chat detect
 
 `is_busy()` checks all three. `start_extraction()`, `generate_pdf()`, `download_youtube()` raise `RuntimeError` if already busy.
+
+### Telegram
+
+Telegram is independent of `is_busy()`; the PDF is already on disk, so a send
+never blocks extraction or PDF work.
+
+- `send_pdf_to_telegram(pdf_path, token, chat_id, caption="")` — background thread
+- `detect_telegram_chat(token)` — finds the latest chat that messaged the bot and
+  sends a confirmation message
+- Only one Telegram request runs at a time (`_telegram_thread`)
+- The token and chat ID live in the GUI's `QSettings`; the API receives them per
+  call and never stores them
 
 ## Error Handling
 

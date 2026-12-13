@@ -2308,6 +2308,7 @@ class ConfigTab(QWidget):
         super().__init__(parent)
         self._api = api
         self._updating = False
+        self._detecting = False
         self._param_labels: list[QLabel] = []
 
         scroll = QScrollArea()
@@ -2331,8 +2332,8 @@ class ConfigTab(QWidget):
         layout.addSpacing(SPACE_SM)
 
         desc = QLabel(
-            "Adjust extraction behavior and where projects are saved. "
-            "These apply to the next extraction.")
+            "Adjust extraction behavior, projects folder, and Telegram "
+            "sharing. These apply to the next extraction.")
         _set_widget_class(desc, "muted")
         layout.addWidget(desc)
 
@@ -2385,6 +2386,44 @@ class ConfigTab(QWidget):
         folder_row.addWidget(self.projects_folder_btn)
         projects_form.addRow(self._form_label("Projects folder:"), folder_row)
         layout.addWidget(projects_group)
+
+        # ── Telegram (always visible) ──
+        telegram_group = QGroupBox("Telegram")
+        telegram_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        telegram_form = QFormLayout(telegram_group)
+        telegram_form.setSpacing(SPACE_MD)
+
+        self.telegram_token_edit = QLineEdit()
+        self.telegram_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.telegram_token_edit.setPlaceholderText("123456:ABC...")
+        self.telegram_token_edit.setText(
+            str(self._settings.value("telegram_token", "") or ""))
+        self.telegram_token_edit.textChanged.connect(
+            lambda text: self._settings.setValue("telegram_token", text))
+        telegram_form.addRow(self._form_label("Bot token:"), self.telegram_token_edit)
+
+        chat_row = QHBoxLayout()
+        chat_row.setSpacing(SPACE_SM)
+        self.telegram_chat_edit = QLineEdit()
+        self.telegram_chat_edit.setReadOnly(True)
+        self.telegram_chat_edit.setPlaceholderText("Not connected")
+        self.telegram_chat_edit.setText(
+            str(self._settings.value("telegram_chat_id", "") or ""))
+        chat_row.addWidget(self.telegram_chat_edit, 1)
+        self.telegram_detect_btn = QPushButton("Detect chat")
+        _set_widget_class(self.telegram_detect_btn, "secondary")
+        _fit_button_width(self.telegram_detect_btn)
+        self.telegram_detect_btn.clicked.connect(self._detect_telegram_chat)
+        chat_row.addWidget(self.telegram_detect_btn)
+        telegram_form.addRow(self._form_label("Chat ID:"), chat_row)
+
+        telegram_hint = QLabel(
+            "Create a bot with @BotFather, open the bot in Telegram and press "
+            "Start, then click Detect chat. A test message confirms it.")
+        _set_widget_class(telegram_hint, "muted")
+        telegram_hint.setWordWrap(True)
+        telegram_form.addRow("", telegram_hint)
+        layout.addWidget(telegram_group)
 
         # ── Basic settings widget ──
         self.basic_widget = QWidget()
@@ -2807,6 +2846,39 @@ class ConfigTab(QWidget):
         if not self._updating:
             self.apply_to_api()
 
+    # ── Telegram ──
+
+    def _detect_telegram_chat(self):
+        token = self.telegram_token_edit.text().strip()
+        if not token:
+            QMessageBox.warning(
+                self, "Telegram", "Enter the bot token first.")
+            return
+        self._detecting = True
+        self.telegram_detect_btn.setEnabled(False)
+        self.telegram_detect_btn.setText("Connecting…")
+        try:
+            self._api.detect_telegram_chat(token)
+        except RuntimeError as e:
+            self.on_telegram_failed(str(e))
+
+    def on_telegram_detected(self, chat_id: str):
+        if not self._detecting:
+            return
+        self._detecting = False
+        self.telegram_detect_btn.setEnabled(True)
+        self.telegram_detect_btn.setText("Detect chat")
+        self.telegram_chat_edit.setText(chat_id)
+        self._settings.setValue("telegram_chat_id", chat_id)
+
+    def on_telegram_failed(self, message: str):
+        if not self._detecting:
+            return
+        self._detecting = False
+        self.telegram_detect_btn.setEnabled(True)
+        self.telegram_detect_btn.setText("Detect chat")
+        QMessageBox.warning(self, "Telegram", message)
+
 
 # ── Extract Tab ──────────────────────────────────────────────────────
 
@@ -2939,6 +3011,7 @@ class ExtractTab(QWidget):
         self._video_duration = 0.0
         self._busy = False
         self._completed_pdf_path: Optional[str] = None
+        self._sending_telegram = False
         self._loaded_original_ratio: Optional[float] = None
         self._preview_frame_bgr: Optional[np.ndarray] = None
         self._preview_qimage: Optional[QImage] = None
@@ -3258,6 +3331,12 @@ class ExtractTab(QWidget):
         self.open_pdf_btn.setVisible(False)
         self.open_pdf_btn.clicked.connect(self._open_pdf)
         _fit_button_width(self.open_pdf_btn)
+        self.telegram_btn = QPushButton("Send to Telegram")
+        _set_widget_class(self.telegram_btn, "secondary")
+        self.telegram_btn.setEnabled(False)
+        self.telegram_btn.setVisible(False)
+        self.telegram_btn.clicked.connect(self._send_to_telegram)
+        _fit_button_width(self.telegram_btn)
         self.cancel_btn = QPushButton("Cancel")
         _set_widget_class(self.cancel_btn, "danger")
         self.cancel_btn.setEnabled(False)
@@ -3267,6 +3346,7 @@ class ExtractTab(QWidget):
         action_row.addWidget(self.generate_btn)
         action_row.addWidget(self.review_btn)
         action_row.addWidget(self.open_pdf_btn)
+        action_row.addWidget(self.telegram_btn)
         action_row.addWidget(self.cancel_btn)
         action_row.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_MD)
 
@@ -3455,6 +3535,7 @@ class ExtractTab(QWidget):
     def _load_existing_score(self, score_path: str):
         self._log(f"Loading {score_path}")
         dbg(f"_load_existing_score: {score_path}")
+        self._completed_pdf_path = None
         try:
             count = self._api.load_saved_score(score_path)
             meta = self._api.get_loaded_score_metadata()
@@ -4040,6 +4121,7 @@ class ExtractTab(QWidget):
         self.generate_btn.setVisible(False)
         self.review_btn.setVisible(False)
         self.open_pdf_btn.setVisible(False)
+        self.telegram_btn.setVisible(False)
         self.reextract_btn.setVisible(False)
 
         if self._busy:
@@ -4087,6 +4169,11 @@ class ExtractTab(QWidget):
                 self._set_status("Enter a score name")
             else:
                 self._set_status("Ready")
+
+        if (not self._busy and self._completed_pdf_path
+                and os.path.exists(self._completed_pdf_path)):
+            self.telegram_btn.setVisible(True)
+            self.telegram_btn.setEnabled(True)
 
         self._tick_busy_clock()
 
@@ -4259,8 +4346,48 @@ class ExtractTab(QWidget):
                 os.startfile(self._completed_pdf_path)
             except Exception as e:
                 QMessageBox.warning(self, "Error", f"Could not open PDF:\n{e}")
-        self._completed_pdf_path = None
         self._update_state()
+
+    def _send_to_telegram(self):
+        pdf_path = self._completed_pdf_path
+        if not pdf_path or not os.path.exists(pdf_path):
+            return
+        token = str(self._settings.value("telegram_token", "") or "").strip()
+        chat_id = str(self._settings.value("telegram_chat_id", "") or "").strip()
+        if not token or not chat_id:
+            QMessageBox.information(
+                self, "Telegram",
+                "Set up your Telegram bot in Settings first.\n\n"
+                "Create a bot with @BotFather, open it in Telegram and press "
+                "Start, then click Detect chat.")
+            main_win = self.window()
+            if hasattr(main_win, "tabs") and hasattr(main_win, "config_tab"):
+                main_win.tabs.setCurrentWidget(main_win.config_tab)
+            return
+        self._sending_telegram = True
+        self.telegram_btn.setEnabled(False)
+        self._set_status("Sending to Telegram…", peak=True)
+        try:
+            self._api.send_pdf_to_telegram(
+                pdf_path, token, chat_id, self._review_title())
+        except RuntimeError as e:
+            self.on_telegram_failed(str(e))
+
+    def on_telegram_sent(self, chat_id: str):
+        if not self._sending_telegram:
+            return
+        self._sending_telegram = False
+        self.telegram_btn.setEnabled(True)
+        self._set_status("Sent to Telegram", peak=True)
+
+    def on_telegram_failed(self, message: str):
+        if not self._sending_telegram:
+            return
+        self._sending_telegram = False
+        self.telegram_btn.setEnabled(True)
+        self._log(f"Telegram: {message}")
+        QMessageBox.warning(
+            self, "Telegram", f"Could not send the PDF.\n\n{message}")
 
     # ── Callbacks from MainWindow ──
 
@@ -4620,6 +4747,10 @@ class MainWindow(QMainWindow):
         self.signals.cancelled.connect(self._on_cancelled)
         self.signals.cancelled_with_pages.connect(self._on_cancelled_with_pages)
         self.signals.download_done.connect(self._on_yt_downloaded)
+        self.signals.telegram_sent.connect(self.extract_tab.on_telegram_sent)
+        self.signals.telegram_detected.connect(self.config_tab.on_telegram_detected)
+        self.signals.telegram_failed.connect(self.extract_tab.on_telegram_failed)
+        self.signals.telegram_failed.connect(self.config_tab.on_telegram_failed)
 
         self.library_tab.open_requested.connect(self._open_library_project)
         self.library_tab.project_deleted.connect(

@@ -21,6 +21,7 @@ from src.infrastructure.pdf_service import PdfService
 from src.infrastructure.file_service import FileService
 from src.infrastructure.download_service import DownloadService, video_selector
 from src.infrastructure.diagnostics_service import generate_html_report
+from src.infrastructure.telegram_service import TelegramService
 from src.application.use_cases import ExtractScoreUseCase, ExtractRequest
 from src.application.saved_score import (
     read_metadata, read_saved_score, save_page_status, write_metadata,
@@ -77,6 +78,7 @@ class GuiApi:
         self._video_service: Optional[VideoService] = None
         self._ocr_service: Optional[OcrService] = None
         self._pdf_service = PdfService()
+        self._telegram_service = TelegramService()
         self._pages = PageStore()
         self._download_service = DownloadService(self._file_service.base_dir)
 
@@ -89,6 +91,7 @@ class GuiApi:
         self._extraction_thread: Optional[threading.Thread] = None
         self._pdf_thread: Optional[threading.Thread] = None
         self._download_thread: Optional[threading.Thread] = None
+        self._telegram_thread: Optional[threading.Thread] = None
         self._cancel_flag = False
         self._debug_mode = False
         self._last_download_title: Optional[str] = None
@@ -104,6 +107,9 @@ class GuiApi:
         self._on_cancelled: Optional[Callable] = None
         self._on_cancelled_with_pages: Optional[Callable] = None
         self._on_download_completed: Optional[Callable] = None
+        self._on_telegram_sent: Optional[Callable] = None
+        self._on_telegram_detected: Optional[Callable] = None
+        self._on_telegram_failed: Optional[Callable] = None
         self._ocr_init_lock = threading.Lock()
 
     # ── Helpers ──────────────────────────────────────────────────────────
@@ -189,6 +195,27 @@ class GuiApi:
         if self._on_download_completed:
             try:
                 self._on_download_completed(path)
+            except Exception:
+                pass
+
+    def _emit_telegram_sent(self, chat_id: str):
+        if self._on_telegram_sent:
+            try:
+                self._on_telegram_sent(chat_id)
+            except Exception:
+                pass
+
+    def _emit_telegram_detected(self, chat_id: str):
+        if self._on_telegram_detected:
+            try:
+                self._on_telegram_detected(chat_id)
+            except Exception:
+                pass
+
+    def _emit_telegram_failed(self, message: str):
+        if self._on_telegram_failed:
+            try:
+                self._on_telegram_failed(message)
             except Exception:
                 pass
 
@@ -357,6 +384,15 @@ class GuiApi:
 
     def set_on_download_completed(self, fn: Optional[Callable]):
         self._on_download_completed = fn
+
+    def set_on_telegram_sent(self, fn: Optional[Callable]):
+        self._on_telegram_sent = fn
+
+    def set_on_telegram_detected(self, fn: Optional[Callable]):
+        self._on_telegram_detected = fn
+
+    def set_on_telegram_failed(self, fn: Optional[Callable]):
+        self._on_telegram_failed = fn
 
     # ═════════════════════════════════════════════════════════════════════
     #  Extraction Process (13-15)
@@ -773,6 +809,67 @@ class GuiApi:
         finally:
             self._state.phase = "idle"
             self._pdf_thread = None
+
+    # ── Telegram ─────────────────────────────────────────────────────────
+
+    def send_pdf_to_telegram(self, pdf_path: str, token: str, chat_id: str,
+                             caption: str = "") -> None:
+        if not token.strip() or not chat_id.strip():
+            raise RuntimeError(
+                "Set the Telegram bot token and chat ID in Settings first")
+        if not os.path.isfile(pdf_path):
+            raise RuntimeError(f"PDF not found: {pdf_path}")
+        if self._telegram_thread is not None and self._telegram_thread.is_alive():
+            raise RuntimeError("A Telegram request is already running")
+
+        self._telegram_thread = threading.Thread(
+            target=self._run_send_pdf_to_telegram,
+            args=(pdf_path, token.strip(), chat_id.strip(), caption),
+            daemon=True,
+        )
+        self._telegram_thread.start()
+
+    def _run_send_pdf_to_telegram(self, pdf_path: str, token: str,
+                                  chat_id: str, caption: str):
+        try:
+            self._emit_log(f"Telegram: sending {Path(pdf_path).name}...")
+            self._telegram_service.send_document(
+                token, chat_id, Path(pdf_path), caption)
+            self._emit_log("Telegram: sent")
+            self._emit_telegram_sent(chat_id)
+        except Exception as e:
+            self._emit_log(f"Telegram: {e}")
+            self._emit_telegram_failed(str(e))
+        finally:
+            self._telegram_thread = None
+
+    def detect_telegram_chat(self, token: str) -> None:
+        if not token.strip():
+            raise RuntimeError("Enter the Telegram bot token first")
+        if self._telegram_thread is not None and self._telegram_thread.is_alive():
+            raise RuntimeError("A Telegram request is already running")
+
+        self._telegram_thread = threading.Thread(
+            target=self._run_detect_telegram_chat,
+            args=(token.strip(),),
+            daemon=True,
+        )
+        self._telegram_thread.start()
+
+    def _run_detect_telegram_chat(self, token: str):
+        try:
+            chat_id, title = self._telegram_service.detect_chat(token)
+            self._telegram_service.send_message(
+                token, chat_id,
+                "Score Extractor connected. Score PDFs will arrive in this chat.")
+            self._emit_log(
+                f"Telegram: connected to {title or chat_id}")
+            self._emit_telegram_detected(chat_id)
+        except Exception as e:
+            self._emit_log(f"Telegram: {e}")
+            self._emit_telegram_failed(str(e))
+        finally:
+            self._telegram_thread = None
 
     def regenerate_from_dir(self, score_dir: str, output_path: Optional[str] = None) -> None:
         if self.is_busy():
