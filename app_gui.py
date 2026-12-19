@@ -943,7 +943,7 @@ class DualHandleSeekBar(QWidget):
         self._start = 0.0       # fraction 0..1
         self._end = 1.0         # fraction 0..1
         self._start_enabled = True
-        self._end_enabled = False
+        self._end_enabled = True
         self._dragging: Optional[str] = None
 
         layout = QVBoxLayout(self)
@@ -977,10 +977,11 @@ class DualHandleSeekBar(QWidget):
         ctrl.addWidget(self.start_label)
 
         self.end_cb = QCheckBox("Trim end")
-        self.end_cb.setChecked(False)
+        self.end_cb.setChecked(True)
         self.end_cb.setToolTip(
             "Extraction stops before the end of the video,\n"
-            "skipping the closing tail (e.g. the camera being put down)."
+            "skipping the closing tail (last 9 seconds by default,\n"
+            "e.g. the camera being put down)."
         )
         self.end_label = QLabel("")
         _set_widget_class(self.end_label, "muted")
@@ -3866,7 +3867,7 @@ class ExtractTab(QWidget):
             self._page_frame_height = self._extraction_frame_height(info, path)
             self.seek_bar.set_duration(info.duration)
             self.seek_bar.set_start(2.0)
-            self.seek_bar.set_end(info.duration)
+            self.seek_bar.set_end(max(0.0, info.duration - 9.0))
 
             if not self.project_edit.text():
                 self.project_edit.setText(Path(path).stem)

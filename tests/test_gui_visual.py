@@ -837,5 +837,15 @@ class TestCustomWidgets:
         assert tab.seek_bar.width() > 0, "Seek bar should have width"
         assert tab.seek_bar.height() > 0, "Seek bar should have height"
 
+    def test_load_preview_defaults_end_skip_to_nine_seconds(self, window):
+        tab = window.extract_tab
+        video_path = Path(__file__).parent / "fixtures" / "test_video.mp4"
+        tab.video_path_edit.setText(str(video_path))
+        tab._load_preview()
+
+        assert tab.seek_bar.end_cb.isChecked()
+        assert tab.seek_bar.get_end() == pytest.approx(317.833 - 9.0, abs=0.5)
+        assert tab.seek_bar.end_label.text() == "Skip 0:09.0"
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s"])
