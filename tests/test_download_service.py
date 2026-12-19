@@ -2,6 +2,8 @@
 
 import os
 import shutil
+import sys
+import types
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -192,3 +194,110 @@ class TestCheckCache:
         self._make_cached_video(tmp_path, "jpID00000099", title=title)
         result = dl_svc._check_cache("jpID00000099", "")
         assert result.video_title == title
+
+    def test_ignores_interrupted_download_part_files(self, dl_svc, tmp_path):
+        dl_dir = tmp_path / "yt_dl"
+        dl_dir.mkdir(parents=True)
+        (dl_dir / "partID000001.mp4.part").write_bytes(b"partial")
+        (dl_dir / "partID000001.mp4.ytdl").write_text("{}", encoding="utf-8")
+        assert dl_svc._check_cache("partID000001", "") is None
+
+    def test_ignores_newer_partial_when_finished_file_exists(self, dl_svc, tmp_path):
+        dl_file = self._make_cached_video(tmp_path, "bothID000001")
+        part = dl_file.with_name(dl_file.name + ".part")
+        part.write_bytes(b"partial")
+        os.utime(part, (dl_file.stat().st_atime, dl_file.stat().st_mtime + 10))
+        result = dl_svc._check_cache("bothID000001", "")
+        assert result is not None
+        assert result.video_path == str(dl_file)
+
+    def test_ignores_partial_scan_file(self, dl_svc, tmp_path):
+        dl_dir = tmp_path / "yt_dl"
+        dl_dir.mkdir(parents=True)
+        main = dl_dir / "scanID0000002.mp4"
+        main.write_bytes(b"main")
+        (dl_dir / "scanID0000002_scan.mp4.part").write_bytes(b"partial")
+        result = dl_svc._check_cache("scanID0000002", "best[height<=360]")
+        assert result is not None
+        assert result.scan_path == str(main)
+
+
+class TestDownloadFileSelection:
+
+    def test_ignores_partial_and_title_files_after_download(self, dl_svc, tmp_path, monkeypatch):
+        dl_dir = tmp_path / "yt_dl"
+
+        class FakeYDL:
+            def __init__(self, opts):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def extract_info(self, url, download=True):
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                final = dl_dir / "vid00000001.mp4"
+                final.write_bytes(b"video")
+                (dl_dir / "vid00000001.title").write_text("Stale", encoding="utf-8")
+                (dl_dir / "vid00000001.mp4.part").write_bytes(b"partial")
+                return {
+                    "id": "vid00000001",
+                    "title": "Real Title",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                }
+
+        monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYDL))
+        monkeypatch.setattr(DownloadService, "find_ffmpeg", staticmethod(lambda: ""))
+
+        result = dl_svc.download("https://youtu.be/vid00000001", scan_fmt="")
+        assert Path(result.video_path) == dl_dir / "vid00000001.mp4"
+        assert result.video_title == "Real Title"
+
+    def test_retries_with_vp9_when_h264_returns_403(self, dl_svc, tmp_path, monkeypatch):
+        dl_dir = tmp_path / "yt_dl"
+        dl_dir.mkdir(parents=True)
+        stale_part = dl_dir / "vid00000002.mp4.part"
+        stale_part.write_bytes(b"old partial")
+        calls = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def extract_info(self, url, download=True):
+                calls.append(self.opts["format"])
+                if len(calls) == 1:
+                    assert not stale_part.exists()
+                    stale_part.write_bytes(b"new partial")
+                    raise Exception("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+                assert not stale_part.exists()
+                (dl_dir / "vid00000002.mp4").write_bytes(b"video")
+                return {
+                    "id": "vid00000002",
+                    "title": "Fallback Title",
+                    "vcodec": "vp9",
+                    "acodec": "none",
+                }
+
+        monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYDL))
+        monkeypatch.setattr(DownloadService, "find_ffmpeg", staticmethod(lambda: ""))
+        logs = []
+
+        result = dl_svc.download(
+            "https://youtu.be/vid00000002", scan_fmt="", on_log=logs.append
+        )
+        assert len(calls) == 2
+        assert "vcodec^=vp9" in calls[1]
+        assert any("VP9" in line for line in logs)
+        assert Path(result.video_path) == dl_dir / "vid00000002.mp4"
+        assert result.video_title == "Fallback Title"

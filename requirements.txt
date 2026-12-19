@@ -5,7 +5,7 @@ reportlab==5.0.1
 numpy==2.3.5
 scikit-image==0.26.0
 PyQt6==6.11.0
-yt-dlp==2026.8.19
+yt-dlp==2026.12.12
 matplotlib==3.11.2
 pytest==9.1.1
 pytest-cov==7.1.0

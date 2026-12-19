@@ -63,6 +63,26 @@ class DownloadService:
             return False
 
     @staticmethod
+    def _is_partial_download(path: Path) -> bool:
+        return path.suffix in (".part", ".ytdl")
+
+    @classmethod
+    def _is_finished_download(cls, path: Path) -> bool:
+        """Ignore yt-dlp temp files (.part/.ytdl) and the title sidecar."""
+        return path.suffix != ".title" and not cls._is_partial_download(path)
+
+    @classmethod
+    def _clear_partial_files(cls, dl_dir: Path, name: str) -> None:
+        if not name:
+            return
+        for path in dl_dir.glob(f"{name}.*"):
+            if cls._is_partial_download(path):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+
+    @staticmethod
     def _extract_video_id(url: str) -> Optional[str]:
         """Extract video ID from various URL formats (YouTube or Bilibili)."""
         patterns = [
@@ -84,10 +104,8 @@ class DownloadService:
         if not dl_dir.exists():
             return None
 
-        title_path = self._title_path(self.base_dir, video_id)
         main_files = sorted(
-            (f for f in dl_dir.glob(f"{video_id}.*")
-             if f != title_path and f.suffix != ".title"),
+            (f for f in dl_dir.glob(f"{video_id}.*") if self._is_finished_download(f)),
             key=lambda f: f.stat().st_mtime, reverse=True,
         )
         if not main_files:
@@ -98,8 +116,7 @@ class DownloadService:
 
         if scan_fmt:
             scan_files = sorted(
-                (f for f in dl_dir.glob(f"{video_id}_scan.*")
-                 if f.suffix != ".title"),
+                (f for f in dl_dir.glob(f"{video_id}_scan.*") if self._is_finished_download(f)),
                 key=lambda f: f.stat().st_mtime, reverse=True,
             )
             if scan_files:
@@ -213,32 +230,55 @@ class DownloadService:
             ydl_opts['ffmpeg_location'] = ffmpeg_path
             ydl_opts['merge_output_format'] = 'mp4'
 
+        def extract_with_fallback(opts, name):
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    return ydl.extract_info(url, download=True)
+            except Exception as exc:
+                msg = str(exc)
+                fallback = opts['format'].replace('[vcodec^=avc1]', '[vcodec^=vp9]')
+                if fallback == opts['format'] or ('403' not in msg and 'Forbidden' not in msg):
+                    raise
+                if on_log:
+                    on_log("  H.264 stream blocked (403), retrying with VP9...")
+                self._clear_partial_files(dl_dir, name)
+                retry_opts = dict(opts, format=fallback)
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    return ydl.extract_info(url, download=True)
+
         if on_log:
             on_log(f"Downloading: {url}")
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            video_title = info.get('title', 'video')
+        if video_id:
+            self._clear_partial_files(dl_dir, video_id)
+        info = extract_with_fallback(ydl_opts, video_id or "")
+        video_title = info.get('title', 'video')
 
-            # Log format details
-            if info.get('requested_formats') and on_log:
-                for f in info['requested_formats']:
-                    codec = f.get('vcodec') or f.get('acodec', '?')
-                    ext = f.get('ext', '?')
-                    res = f"{f.get('width', '?')}x{f.get('height', '?')}" if f.get('vcodec') else 'audio'
-                    on_log(f"  Format: {ext} | {res} | codec={codec}")
-            elif on_log:
-                vcodec = info.get('vcodec', '?')
-                acodec = info.get('acodec', '?')
-                on_log(f"  Codec: video={vcodec}  audio={acodec}")
+        # Log format details
+        if info.get('requested_formats') and on_log:
+            for f in info['requested_formats']:
+                codec = f.get('vcodec') or f.get('acodec', '?')
+                ext = f.get('ext', '?')
+                res = f"{f.get('width', '?')}x{f.get('height', '?')}" if f.get('vcodec') else 'audio'
+                on_log(f"  Format: {ext} | {res} | codec={codec}")
+        elif on_log:
+            vcodec = info.get('vcodec', '?')
+            acodec = info.get('acodec', '?')
+            on_log(f"  Codec: video={vcodec}  audio={acodec}")
 
-            video_id = info.get('id', 'video')
-            candidates = list(dl_dir.glob(f"{video_id}.*"))
-            if not candidates:
-                candidates = sorted(dl_dir.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)
-            if not candidates:
-                raise RuntimeError("Could not find downloaded video file")
-            video_path = str(candidates[0])
+        video_id = info.get('id', 'video')
+        candidates = sorted(
+            (f for f in dl_dir.glob(f"{video_id}.*") if self._is_finished_download(f)),
+            key=lambda f: f.stat().st_mtime, reverse=True,
+        )
+        if not candidates:
+            candidates = sorted(
+                (f for f in dl_dir.iterdir() if self._is_finished_download(f)),
+                key=lambda f: f.stat().st_mtime, reverse=True,
+            )
+        if not candidates:
+            raise RuntimeError("Could not find downloaded video file")
+        video_path = str(candidates[0])
 
         # Download low-res scan version if requested
         scan_path = video_path
@@ -258,19 +298,22 @@ class DownloadService:
             if has_ffmpeg:
                 ydl_opts_scan['ffmpeg_location'] = ffmpeg_path
                 ydl_opts_scan['merge_output_format'] = 'mp4'
-            with yt_dlp.YoutubeDL(ydl_opts_scan) as ydl:
-                info = ydl.extract_info(url, download=True)
-                video_id = info.get('id', 'video')
-                candidates = list(dl_dir.glob(f"{video_id}_scan.*"))
-                if candidates:
-                    scan_path = str(candidates[0])
-                    if on_log:
-                        cap = cv2.VideoCapture(scan_path)
-                        sw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                        sh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                        cap.release()
-                        on_log(f"  Scan version: {sw}x{sh}")
-                        on_log(f"  Download path: {scan_path}")
+            scan_name = f"{video_id}_scan"
+            self._clear_partial_files(dl_dir, scan_name)
+            info = extract_with_fallback(ydl_opts_scan, scan_name)
+            video_id = info.get('id', 'video')
+            candidates = [
+                f for f in dl_dir.glob(f"{video_id}_scan.*") if self._is_finished_download(f)
+            ]
+            if candidates:
+                scan_path = str(candidates[0])
+                if on_log:
+                    cap = cv2.VideoCapture(scan_path)
+                    sw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    sh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    cap.release()
+                    on_log(f"  Scan version: {sw}x{sh}")
+                    on_log(f"  Download path: {scan_path}")
 
         if on_log:
             on_log(f"  Title: {video_title}")
